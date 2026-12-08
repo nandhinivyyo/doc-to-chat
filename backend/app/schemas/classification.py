@@ -35,6 +35,11 @@ class ClassifiedTableItem(BaseModel):
     markdown: str = ""
     bbox: Optional[List[float]] = None
     extraction_method: Literal["pymupdf", "pdfplumber"] = "pymupdf"
+    table_number: Optional[str] = None
+    caption: Optional[str] = None
+    section_heading: Optional[str] = None
+    pages: List[int] = Field(default_factory=list)
+    page_range: Optional[str] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -55,6 +60,12 @@ class ClassifiedImageItem(BaseModel):
     bbox: Optional[List[float]] = None
     ocr_text: Optional[str] = None
     is_decorative: bool = False
+    caption: Optional[str] = None
+    exhibit_label: Optional[str] = None
+    section_heading: Optional[str] = None
+    nearby_text: Optional[str] = None
+    component_labels: List[str] = Field(default_factory=list)
+    is_composite_diagram: bool = False
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 

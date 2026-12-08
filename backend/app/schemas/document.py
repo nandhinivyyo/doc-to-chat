@@ -50,6 +50,8 @@ class ImageItem(BaseModel):
     format: str
     bbox: Optional[List[float]] = None
     ocr_text: Optional[str] = None
+    component_labels: List[str] = Field(default_factory=list)
+    is_composite_diagram: bool = False
 
 
 class PageMetadata(BaseModel):
@@ -81,6 +83,7 @@ class DocumentSummary(BaseModel):
     ocr_used: bool = False
     status: Literal["completed", "completed_with_warnings", "failed"] = "completed"
     created_at: datetime
+    file_sha256: Optional[str] = None
     errors: List[str] = Field(default_factory=list)
 
 

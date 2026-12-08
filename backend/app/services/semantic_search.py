@@ -6,9 +6,10 @@ from typing import List, Optional, Tuple
 import faiss
 import numpy as np
 
+from app.chunking.pipeline import chunk_document
 from app.core.config import Settings
 from app.embeddings.embedder import embed_texts
-from app.embeddings.pipeline import get_document_vector_dir
+from app.embeddings.pipeline import generate_document_embeddings, get_document_vector_dir
 from app.schemas.embeddings import VectorMetadataItem
 from app.schemas.search import (
     ALL_VECTOR_STORES,
@@ -17,6 +18,8 @@ from app.schemas.search import (
     SemanticSearchResponse,
     SemanticSearchResult,
 )
+from app.schemas.selection import ChunkingSelectionRecord
+from app.services.chunking_selection import ensure_active_text_index_current
 from app.vectorstore.faiss_store import load_faiss_index_and_metadata
 
 logger = logging.getLogger(__name__)
@@ -158,8 +161,9 @@ def search_single_index(
 def _resolve_target_stores(
     doc_vector_dir: Path,
     chunking_method: Optional[str],
+    active_selection: Optional[ChunkingSelectionRecord] = None,
 ) -> List[str]:
-    """Determine which Phase 6 FAISS vector store directories should be searched."""
+    """Determine which FAISS vector store directories should be searched."""
     if not doc_vector_dir.is_dir():
         raise FileNotFoundError(
             f"Vector store for document '{doc_vector_dir.name}' was not found. "
@@ -170,12 +174,24 @@ def _resolve_target_stores(
         store_name = SEARCH_METHOD_ALIASES.get(chunking_method)
         if not store_name:
             raise ValueError(f"Unsupported chunking_method '{chunking_method}'.")
+        if (
+            active_selection is not None
+            and store_name == active_selection.selected_method
+            and (doc_vector_dir / "active_text" / "index.faiss").is_file()
+        ):
+            return ["active_text"]
         store_dir = doc_vector_dir / store_name
         if not (store_dir / "index.faiss").is_file():
             raise FileNotFoundError(
                 f"Vector store '{store_name}' not found for document '{doc_vector_dir.name}'."
             )
         return [store_name]
+
+    if active_selection is not None and (doc_vector_dir / "active_text" / "index.faiss").is_file():
+        stores = ["active_text"]
+        if (doc_vector_dir / "tables" / "index.faiss").is_file():
+            stores.append("tables")
+        return stores
 
     available_stores = [
         name for name in ALL_VECTOR_STORES if (doc_vector_dir / name / "index.faiss").is_file()
@@ -187,14 +203,52 @@ def _resolve_target_stores(
     return available_stores
 
 
+def _ensure_document_vector_store(
+    document_id: str,
+    settings: Settings,
+    active_selection: Optional[ChunkingSelectionRecord] = None,
+) -> Path:
+    """Ensure FAISS vector stores exist for a processed document, generating them if missing."""
+    doc_vector_dir = get_document_vector_dir(settings.vector_store_path, document_id)
+    if active_selection is not None and (doc_vector_dir / "active_text" / "index.faiss").is_file():
+        return doc_vector_dir
+
+    has_indexes = doc_vector_dir.is_dir() and any(
+        (doc_vector_dir / name / "index.faiss").is_file() for name in ALL_VECTOR_STORES
+    )
+    if has_indexes:
+        return doc_vector_dir
+
+    chunk_summary = settings.chunk_outputs_path / document_id / "summary.json"
+    classified_file = settings.extracted_storage_path / "classified" / f"{document_id}.json"
+    metadata_file = settings.extracted_storage_path / "metadata" / f"{document_id}.json"
+
+    if not chunk_summary.is_file():
+        if not classified_file.is_file() and not metadata_file.is_file():
+            return doc_vector_dir
+        logger.info("On-demand Phase 4 chunking triggered for '%s' prior to search.", document_id)
+        chunk_document(document_id=document_id, settings=settings)
+
+    logger.info("On-demand Phase 6 FAISS indexing triggered for '%s' prior to search.", document_id)
+    generate_document_embeddings(document_id=document_id, settings=settings)
+    return doc_vector_dir
+
+
 def search_document(
     document_id: str,
     request: SemanticSearchRequest,
     settings: Settings,
 ) -> SemanticSearchResponse:
-    """Execute Phase 7 semantic search across Phase 6 FAISS indexes for a document."""
-    doc_vector_dir = get_document_vector_dir(settings.vector_store_path, document_id)
-    target_stores = _resolve_target_stores(doc_vector_dir, request.chunking_method)
+    """Execute Phase 7 semantic search across the active selected index (or Phase 6 FAISS indexes)."""
+    active_selection = ensure_active_text_index_current(document_id, settings)
+    doc_vector_dir = _ensure_document_vector_store(
+        document_id, settings, active_selection=active_selection
+    )
+    target_stores = _resolve_target_stores(
+        doc_vector_dir,
+        request.chunking_method,
+        active_selection=active_selection,
+    )
 
     overview_mode = is_document_overview_query(request.query)
     retrieval_query = (
@@ -287,6 +341,8 @@ def search_document(
         top_k=request.top_k,
         document_id=document_id,
         chunking_method=request.chunking_method,
+        active_chunking_method=active_selection.selected_method if active_selection else None,
+        selection_type=active_selection.selection_type if active_selection else None,
         model=settings.embedding_model_name,
         searched_stores=target_stores,
         total_candidates=len(deduped),

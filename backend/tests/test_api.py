@@ -25,6 +25,7 @@ def test_api_upload_and_retrieval_flow(tmp_path: Path):
         data_pdf_dir=str(tmp_path / "pdfs"),
         extracted_data_dir=str(tmp_path / "extracted"),
         chunk_outputs_dir=str(tmp_path / "chunks"),
+        vector_store_dir=str(tmp_path / "vector_store"),
     )
     app.dependency_overrides[get_settings] = lambda: test_settings
     client = TestClient(app)
@@ -87,6 +88,14 @@ def test_api_upload_and_retrieval_flow(tmp_path: Path):
 
         bad_method = client.get(f"/api/documents/{doc_id}/chunks/unknown_method")
         assert bad_method.status_code == 400
+
+        pdf_res = client.get(f"/api/documents/{doc_id}/pdf")
+        assert pdf_res.status_code == 200
+        assert pdf_res.headers["content-type"] == "application/pdf"
+        assert pdf_res.content.startswith(b"%PDF-")
+
+        missing_pdf = client.get("/api/documents/nonexistent_doc_123/pdf")
+        assert missing_pdf.status_code == 404
     finally:
         app.dependency_overrides.clear()
 
@@ -96,6 +105,7 @@ def test_api_error_handling(tmp_path: Path):
         data_pdf_dir=str(tmp_path / "pdfs"),
         extracted_data_dir=str(tmp_path / "extracted"),
         chunk_outputs_dir=str(tmp_path / "chunks"),
+        vector_store_dir=str(tmp_path / "vector_store"),
     )
     app.dependency_overrides[get_settings] = lambda: test_settings
     client = TestClient(app)

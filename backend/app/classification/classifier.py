@@ -7,8 +7,12 @@ from typing import List, Optional
 from app.classification.boilerplate_detector import detect_boilerplate_text_items
 from app.classification.deduplicator import remove_table_duplicates_from_text
 from app.classification.image_classifier import classify_images
+from app.classification.spatial_enricher import (
+    enrich_images_with_spatial_metadata,
+    enrich_tables_with_spatial_metadata,
+)
 from app.classification.storage import save_classified_document
-from app.classification.table_refiner import refine_tables
+from app.classification.table_refiner import merge_multipage_tables, refine_tables
 from app.core.config import Settings
 from app.extraction.storage import load_extraction_result
 from app.schemas.classification import (
@@ -30,6 +34,7 @@ def classify_document(
     document_id: str,
     settings: Settings,
     pdf_path: Optional[Path] = None,
+    run_image_ocr_if_needed: bool = True,
 ) -> ClassifiedDocumentResponse:
     """Run Phase 3 classification and cleanup over a document's raw extraction."""
     extracted_root = settings.extracted_storage_path
@@ -105,6 +110,16 @@ def classify_document(
         document_name=summary.document,
     )
 
+    classified_tables = enrich_tables_with_spatial_metadata(classified_tables, classified_text)
+    classified_tables = merge_multipage_tables(classified_tables)
+    classified_images = enrich_images_with_spatial_metadata(
+        classified_images,
+        classified_text,
+        extracted_root=extracted_root,
+        run_ocr_if_needed=run_image_ocr_if_needed,
+        ocr_engine=settings.ocr_engine,
+    )
+
     decorative_count = sum(1 for img in classified_images if img.is_decorative)
     content_image_count = len(classified_images) - decorative_count
     clean_text_count = len(classified_text) - boilerplate_count
@@ -137,6 +152,11 @@ def classify_document(
     )
 
     output_path = save_classified_document(extracted_root, result)
+
+    from app.services.document_outline import generate_document_outline, save_document_outline
+
+    outline = generate_document_outline(result)
+    save_document_outline(extracted_root, outline)
     logger.info(
         "Phase 3 classification completed for '%s': text=%d (clean=%d, boilerplate=%d, table_dupes_removed=%d), tables=%d (refined=%d), images=%d (content=%d, decorative=%d) -> %s",
         summary.document,

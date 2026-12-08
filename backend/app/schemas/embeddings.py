@@ -10,7 +10,7 @@ class EmbeddingRecord(BaseModel):
     embedding_id: str
     chunk_id: str
     document_id: str
-    content_type: Literal["text", "table"]
+    content_type: Literal["text", "table", "image"]
     chunking_method: str
     page: int
     section_heading: Optional[str] = None
@@ -27,7 +27,7 @@ class VectorMetadataItem(BaseModel):
     embedding_id: str
     chunk_id: str
     document_id: str
-    content_type: Literal["text", "table"]
+    content_type: Literal["text", "table", "image"]
     chunking_method: str
     page: int
     section_heading: Optional[str] = None

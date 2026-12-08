@@ -252,6 +252,8 @@ export interface SemanticSearchResponse {
   top_k: number
   document_id: string
   chunking_method: string | null
+  active_chunking_method?: string | null
+  selection_type?: string | null
   model: string
   searched_stores: string[]
   total_candidates: number
@@ -261,6 +263,8 @@ export interface SemanticSearchResponse {
 export interface RagChatRequest {
   query: string
   top_k: number
+  search_all_documents?: boolean
+  document_ids?: string[]
 }
 
 export interface RagSourceReference {
@@ -268,16 +272,158 @@ export interface RagSourceReference {
   score: number
   page: number
   chunk_id: string
-  content_type: 'text' | 'table'
+  content_type: 'text' | 'table' | 'image'
   chunking_method: string
   section_heading: string | null
+  document_id?: string | null
+  document_name?: string | null
+}
+
+export interface RagImageAttachment {
+  image_id: string
+  image_url: string
+  caption: string | null
+  exhibit_label: string | null
+  page_number: number
+  section_heading: string | null
+  document_id?: string | null
+  document_name?: string | null
+  nearby_text: string | null
+  ocr_text: string | null
+  component_labels?: string[]
+  width: number
+  height: number
+  score: number | null
+  match_type: string | null
+}
+
+export interface RagTableAttachment {
+  table_id: string
+  table_number: string | null
+  caption: string | null
+  page_number: number
+  page_range?: string | null
+  section_heading: string | null
+  document_id?: string | null
+  document_name?: string | null
+  headers: string[]
+  rows: string[][]
+  footnotes: string[]
+  markdown: string | null
 }
 
 export interface RagChatResponse {
   query: string
   answer: string
   sources: RagSourceReference[]
+  tables?: RagTableAttachment[]
+  images?: RagImageAttachment[]
   retrieved_chunks: number
   model: string
+  active_chunking_method?: string | null
+  selection_type?: string | null
+}
+
+export interface EvaluationWeights {
+  sentence_integrity: number
+  paragraph_integrity: number
+  semantic_coherence: number
+  context_preservation: number
+  chunk_size_consistency: number
+  content_coverage: number
+  duplication_control: number
+}
+
+export interface CriterionScore {
+  name: string
+  label: string
+  score: number | null
+  weight: number
+  effective_weight: number
+  weighted_contribution: number
+  metric_type: 'measurable' | 'heuristic'
+  available: boolean
+  details: string
+}
+
+export interface MethodEvaluationResult {
+  document_id: string
+  method_name: ChunkMethodName
+  method_label: string
+  overall_quality_score: number
+  individual_criterion_scores: Record<string, CriterionScore>
+  total_chunks: number
+  average_chunk_size: number
+  minimum_chunk_size: number
+  maximum_chunk_size: number
+  sentence_boundary_violations: number
+  paragraph_boundary_violations: number
+  duplication_rate: number
+  intentional_overlap_rate: number
+  content_coverage: number
+  unavailable_criteria: string[]
+  evaluation_explanation: string
+  strengths: string[]
+  limitations: string[]
+}
+
+export interface ChunkingRecommendation {
+  status: 'recommended' | 'close_tie' | 'insufficient_evidence'
+  recommended_method: ChunkMethodName | null
+  recommended_method_label: string | null
+  recommended_score: number | null
+  runner_up_method: ChunkMethodName | null
+  runner_up_method_label: string | null
+  runner_up_score: number | null
+  score_margin: number
+  close_tie_detected: boolean
+  reason: string
+  strengths: string[]
+  limitations: string[]
+  evidence_note: string
+}
+
+export interface DocumentChunkingEvaluationResponse {
+  document_id: string
+  document_name: string
+  total_pages: number
+  evaluated_at: string
+  chunks_fingerprint: string
+  weights: EvaluationWeights
+  recommendation: ChunkingRecommendation
+  methods: MethodEvaluationResult[]
+}
+
+export interface ChunkingSelectionRequest {
+  selection_type: 'recommended' | 'manual'
+  method?: ChunkMethodName | null
+  allow_fallback?: boolean
+}
+
+export interface ChunkingSelectionStatusResponse {
+  document_id: string
+  has_selection: boolean
+  selected_method: ChunkMethodName | null
+  selected_method_label: string | null
+  selection_type: 'recommended' | 'manual' | null
+  quality_score: number | null
+  selection_status: 'unselected' | 'active' | 'stale' | 'insufficient_evidence_fallback'
+  selected_at: string | null
+  evaluation_fingerprint: string | null
+  method_chunks_fingerprint: string | null
+  active_index_method: ChunkMethodName | null
+  active_index_vector_count: number
+  embedding_model: string | null
+  embedding_dimension: number
+  backup_available: boolean
+  embedding_status: 'unselected' | 'ready' | 'rebuilt' | 'reused' | 'stale' | 'missing'
+  is_stale: boolean
+  stale_reason: string | null
+  status_message: string
+  active_index_path: string | null
+}
+
+export interface ChunkingSelectionResponse extends ChunkingSelectionStatusResponse {
+  requires_reindexing_on_switch?: boolean
 }
 

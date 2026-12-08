@@ -53,7 +53,9 @@ def classify_images(
         is_decorative = False
         decorative_reason = None
 
-        if occurrence_count >= min_repeat_pages and in_header_or_footer:
+        if img.is_composite_diagram:
+            is_decorative = False
+        elif occurrence_count >= min_repeat_pages and in_header_or_footer:
             is_decorative = True
             decorative_reason = f"repeated_header_footer_logo(pages={occurrence_count}/{total_pages})"
         elif occurrence_count >= max(4, int(total_pages * 0.6)):
@@ -78,11 +80,15 @@ def classify_images(
                 bbox=img.bbox,
                 ocr_text=img.ocr_text,
                 is_decorative=is_decorative,
+                component_labels=list(img.component_labels or []),
+                is_composite_diagram=bool(img.is_composite_diagram),
                 metadata={
                     "file_name": img.file_name,
                     "sha256": digest,
                     "occurrence_count": occurrence_count,
                     "decorative_reason": decorative_reason,
+                    "component_labels": list(img.component_labels or []),
+                    "is_composite_diagram": bool(img.is_composite_diagram),
                 },
             )
         )

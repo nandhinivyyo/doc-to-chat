@@ -2,24 +2,11 @@ import logging
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from app.classification.spatial_enricher import enrich_images_with_spatial_metadata
 from app.schemas.chunking import ChunkItem
 from app.schemas.classification import ClassifiedImageItem, ClassifiedTextItem
 
 logger = logging.getLogger(__name__)
-
-
-def _collect_page_context(clean_text_items: List[ClassifiedTextItem]) -> Dict[int, Dict[str, Optional[str]]]:
-    """Collect existing section headings and exhibit captions per page from clean text."""
-    page_info: Dict[int, Dict[str, Optional[str]]] = {}
-    for item in clean_text_items:
-        entry = page_info.setdefault(item.page, {"section_heading": None, "caption": None})
-        if item.section_heading and entry["section_heading"] is None:
-            entry["section_heading"] = item.section_heading
-        first_line = item.text.splitlines()[0].strip() if item.text else ""
-        if first_line.lower().startswith(("exhibit ", "figure ", "fig.")):
-            existing = entry["caption"]
-            entry["caption"] = f"{existing} | {first_line}" if existing else first_line
-    return page_info
 
 
 def create_image_chunks(
@@ -32,10 +19,27 @@ def create_image_chunks(
     """Create image chunks exclusively for meaningful non-decorative Phase 3 images."""
     chunks: List[ChunkItem] = []
     warnings: List[str] = []
-    page_context = _collect_page_context(clean_text_items)
-    chunk_num = 1
 
-    for img in images:
+    needs_enrichment = any(
+        not img.is_decorative
+        and img.caption is None
+        and img.exhibit_label is None
+        and img.section_heading is None
+        for img in images
+    )
+    resolved_images = (
+        enrich_images_with_spatial_metadata(
+            images=images,
+            text_items=clean_text_items,
+            extracted_root=extracted_root,
+            run_ocr_if_needed=False,
+        )
+        if needs_enrichment
+        else images
+    )
+
+    chunk_num = 1
+    for img in resolved_images:
         if img.is_decorative:
             continue
 
@@ -46,19 +50,26 @@ def create_image_chunks(
             warnings.append(msg)
             continue
 
-        ctx = page_context.get(img.page, {})
-        section_heading = ctx.get("section_heading")
-        caption = ctx.get("caption")
+        section_heading = img.section_heading
+        caption = img.caption
+        exhibit_label = img.exhibit_label
+        nearby_text = img.nearby_text
 
         lines = [
             f"Image {img.image_id} (Page {img.page})",
             f"Source: {document_name}",
             f"File: {img.image_path} ({img.width}x{img.height} {img.image_format})",
         ]
-        if section_heading:
+        if exhibit_label:
+            lines.append(f"Label: {exhibit_label}")
+        if caption:
+            lines.append(f"Caption: {caption}")
+        if section_heading and section_heading != caption:
             lines.append(f"Section: {section_heading}")
-        if caption and caption != section_heading:
-            lines.append(f"Page Exhibits/Captions: {caption}")
+        if img.component_labels:
+            lines.append("Diagram Components: " + ", ".join(img.component_labels))
+        if nearby_text:
+            lines.append(f"Nearby Text: {nearby_text}")
         if img.ocr_text:
             lines.append(f"OCR Text: {img.ocr_text}")
 
@@ -72,14 +83,22 @@ def create_image_chunks(
                 content="\n".join(lines),
                 metadata={
                     "document_name": document_name,
+                    "document_id": document_id,
                     "image_id": img.image_id,
+                    "page_number": img.page,
                     "image_path": img.image_path,
                     "image_url": img.image_url,
                     "image_format": img.image_format,
                     "width": img.width,
                     "height": img.height,
                     "bbox": img.bbox,
+                    "caption": caption,
+                    "exhibit_label": exhibit_label,
                     "section_heading": section_heading,
+                    "nearby_text": nearby_text,
+                    "component_labels": list(img.component_labels or []),
+                    "is_composite_diagram": bool(img.is_composite_diagram),
+                    "is_decorative": img.is_decorative,
                     "caption_context": caption,
                     "ocr_text": img.ocr_text,
                 },

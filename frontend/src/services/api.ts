@@ -1,6 +1,10 @@
 import type {
   ChunkSummaryResponse,
+  ChunkingSelectionRequest,
+  ChunkingSelectionResponse,
+  ChunkingSelectionStatusResponse,
   ClassifiedDocumentResponse,
+  DocumentChunkingEvaluationResponse,
   DocumentExtractionResponse,
   DocumentListResponse,
   DocumentSummary,
@@ -100,6 +104,41 @@ export async function getChunkSummary(
   return handleResponse<ChunkSummaryResponse>(res)
 }
 
+export async function getChunkingEvaluation(
+  documentId: string,
+  refresh = false,
+): Promise<DocumentChunkingEvaluationResponse> {
+  const query = refresh ? '?refresh=true' : ''
+  const res = await fetch(
+    `${API_BASE}/api/documents/${encodeURIComponent(documentId)}/chunking/evaluation${query}`,
+  )
+  return handleResponse<DocumentChunkingEvaluationResponse>(res)
+}
+
+export async function getChunkingSelection(
+  documentId: string,
+): Promise<ChunkingSelectionStatusResponse> {
+  const res = await fetch(
+    `${API_BASE}/api/documents/${encodeURIComponent(documentId)}/chunking/selection`,
+  )
+  return handleResponse<ChunkingSelectionStatusResponse>(res)
+}
+
+export async function selectChunkingMethod(
+  documentId: string,
+  request: ChunkingSelectionRequest,
+): Promise<ChunkingSelectionResponse> {
+  const res = await fetch(
+    `${API_BASE}/api/documents/${encodeURIComponent(documentId)}/chunking/select`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+    },
+  )
+  return handleResponse<ChunkingSelectionResponse>(res)
+}
+
 export async function getMethodChunks(
   documentId: string,
   method: string,
@@ -158,10 +197,36 @@ export async function chatWithDocument(
   return handleResponse<RagChatResponse>(res)
 }
 
+export async function chatAcrossDocuments(
+  request: RagChatRequest,
+): Promise<RagChatResponse> {
+  const res = await fetch(`${API_BASE}/api/documents/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...request, search_all_documents: true }),
+  })
+  return handleResponse<RagChatResponse>(res)
+}
+
 export function resolveImageUrl(imageUrl: string): string {
   if (imageUrl.startsWith('http://') || imageUrl.startsWith('https://')) {
     return imageUrl
   }
   return `${API_BASE}${imageUrl}`
+}
+
+export function resolvePdfUrl(documentId: string): string {
+  return `${API_BASE}/api/documents/${encodeURIComponent(documentId)}/pdf`
+}
+
+export async function getBackendHealth(): Promise<{ online: boolean }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/health`)
+    if (!res.ok) return { online: false }
+    const payload = (await res.json()) as { status?: string }
+    return { online: payload?.status === 'ok' }
+  } catch {
+    return { online: false }
+  }
 }
 

@@ -78,6 +78,8 @@ class SemanticSearchResponse(BaseModel):
     top_k: int
     document_id: str
     chunking_method: Optional[str] = None
+    active_chunking_method: Optional[str] = None
+    selection_type: Optional[str] = None
     model: str
     searched_stores: List[str] = Field(default_factory=list)
     total_candidates: int = 0

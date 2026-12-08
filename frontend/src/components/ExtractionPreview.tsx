@@ -224,7 +224,7 @@ export const ExtractionPreview: React.FC<ExtractionPreviewProps> = ({ extraction
                         Page {item.page}
                       </span>
                       {item.section_heading && (
-                        <span className="rounded bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700">
+                        <span className="rounded border border-[#C6DCEB] bg-[#EEF5FA] px-2 py-0.5 font-medium text-[#226192]">
                           Section: {item.section_heading}
                         </span>
                       )}

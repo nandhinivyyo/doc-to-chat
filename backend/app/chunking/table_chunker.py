@@ -9,7 +9,16 @@ logger = logging.getLogger(__name__)
 
 def format_table_chunk_text(table: ClassifiedTableItem) -> str:
     """Format a structured table into a simple, readable text representation."""
-    lines: List[str] = [f"Table {table.table_id} (Page {table.page})"]
+    page_label = table.page_range or f"Page {table.page}"
+    lines: List[str] = [f"Table {table.table_id} ({page_label})"]
+    if table.document_name:
+        lines.append(f"Source PDF: {table.document_name}")
+    if table.table_number:
+        lines.append(f"Table Number: {table.table_number}")
+    if table.caption:
+        lines.append(f"Caption: {table.caption}")
+    if table.section_heading:
+        lines.append(f"Section: {table.section_heading}")
     if table.headers:
         lines.append("Headers: " + " | ".join(table.headers))
     for row_idx, row in enumerate(table.rows, start=1):
@@ -33,6 +42,11 @@ def create_table_chunks(
             warnings.append(msg)
             continue
 
+        page_range = table.page_range or (
+            f"Pages {table.pages[0]}–{table.pages[-1]}"
+            if len(table.pages) > 1
+            else f"Page {table.page}"
+        )
         content = format_table_chunk_text(table)
         chunks.append(
             ChunkItem(
@@ -43,8 +57,14 @@ def create_table_chunks(
                 chunking_method="table_structured",
                 content=content,
                 metadata={
+                    "document_id": document_id,
                     "document_name": document_name,
                     "table_id": table.table_id,
+                    "table_number": table.table_number or table.metadata.get("table_number"),
+                    "caption": table.caption or table.metadata.get("caption"),
+                    "section_heading": table.section_heading or table.metadata.get("section_heading"),
+                    "page_range": page_range,
+                    "pages": table.pages or [table.page],
                     "headers": table.headers,
                     "rows": table.rows,
                     "structured_data": table.structured_data,

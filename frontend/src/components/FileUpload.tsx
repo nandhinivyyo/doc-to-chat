@@ -1,8 +1,8 @@
 import React, { useRef, useState } from 'react'
-import { FileUp, Loader2, AlertCircle, CheckCircle2 } from 'lucide-react'
+import { AlertCircle, CheckCircle2, FileText, FileUp, Loader2 } from 'lucide-react'
 
 interface FileUploadProps {
-  onUpload: (file: File) => Promise<void>
+  onUpload: (files: File[]) => Promise<void>
   isUploading: boolean
   uploadStatus: string | null
   error: string | null
@@ -16,31 +16,53 @@ export const FileUpload: React.FC<FileUploadProps> = ({
 }) => {
   const inputRef = useRef<HTMLInputElement | null>(null)
   const [isDragging, setIsDragging] = useState(false)
-  const [selectedFileName, setSelectedFileName] = useState<string | null>(null)
+  const [selectedLabel, setSelectedLabel] = useState<string | null>(null)
 
-  const handleFile = async (file: File | undefined) => {
-    if (!file) return
-    setSelectedFileName(file.name)
-    await onUpload(file)
+  const handleFiles = async (fileList: FileList | File[] | null | undefined) => {
+    if (!fileList || fileList.length === 0) return
+    const files = Array.from(fileList)
+    setSelectedLabel(
+      files.length === 1 ? files[0].name : `${files.length} PDF files selected`,
+    )
+    await onUpload(files)
   }
 
   return (
-    <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+    <div
+      id="workspace-upload"
+      className="rounded-lg border border-[#DEDCD5] bg-white p-6"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-slate-900">Upload Technical PDF</h2>
-          <p className="text-sm text-slate-500">
-            Ingest a CCAC / OGMP Technical Guidance PDF to extract text, structured tables, images, and OCR content.
+          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#226192]">
+            PDF Ingestion
+          </p>
+          <h2 className="mt-1 font-display text-xl font-semibold text-[#202A33]">
+            Upload PDF Documents
+          </h2>
+          <p className="mt-1 text-sm text-[#6D747A]">
+            Upload one or multiple PDFs (e.g. 10 technical guides) to extract text, structured tables, and complete diagrams.
           </p>
         </div>
-        {selectedFileName && (
-          <span className="inline-flex items-center rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700">
-            Selected: {selectedFileName}
+
+        {selectedLabel && (
+          <span className="inline-flex max-w-full items-center gap-1.5 truncate rounded border border-[#DEDCD5] bg-[#F8F7F4] px-2.5 py-1 text-xs font-medium text-[#202A33]">
+            <FileText className="h-3.5 w-3.5 shrink-0 text-[#226192]" />
+            <span className="truncate">{selectedLabel}</span>
           </span>
         )}
       </div>
 
       <div
+        role="button"
+        tabIndex={isUploading ? -1 : 0}
+        aria-label="Upload PDF dropzone"
+        onKeyDown={(e) => {
+          if (!isUploading && (e.key === 'Enter' || e.key === ' ')) {
+            e.preventDefault()
+            inputRef.current?.click()
+          }
+        }}
         onDragOver={(e) => {
           e.preventDefault()
           setIsDragging(true)
@@ -49,59 +71,86 @@ export const FileUpload: React.FC<FileUploadProps> = ({
         onDrop={(e) => {
           e.preventDefault()
           setIsDragging(false)
-          const droppedFile = e.dataTransfer.files?.[0]
-          void handleFile(droppedFile)
+          void handleFiles(e.dataTransfer.files)
         }}
         onClick={() => !isUploading && inputRef.current?.click()}
-        className={`mt-4 flex cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed px-6 py-8 transition ${
+        className={`mt-5 flex min-h-[210px] cursor-pointer flex-col items-center justify-center rounded-md border-2 border-dashed px-6 py-8 text-center transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#226192] ${
           isDragging
-            ? 'border-blue-500 bg-blue-50'
-            : 'border-slate-300 bg-slate-50 hover:border-slate-400 hover:bg-slate-100/70'
-        } ${isUploading ? 'pointer-events-none opacity-70' : ''}`}
+            ? 'border-[#226192] bg-[#226192]/5'
+            : 'border-[#DEDCD5] bg-[#F8F7F4] hover:border-[#226192]/70 hover:bg-[#EAE6DE]/35'
+        } ${isUploading ? 'pointer-events-none opacity-85' : ''}`}
       >
         <input
           ref={inputRef}
           type="file"
+          multiple
           accept=".pdf,application/pdf"
           className="hidden"
           onChange={(e) => {
-            const picked = e.target.files?.[0]
-            void handleFile(picked)
+            void handleFiles(e.target.files)
             e.target.value = ''
           }}
         />
+
         {isUploading ? (
-          <>
-            <Loader2 className="h-9 w-9 animate-spin text-blue-600" />
-            <p className="mt-3 text-sm font-medium text-slate-700">
-              Running PDF extraction pipeline (text, tables, images, OCR fallback)...
+          <div className="w-full max-w-sm space-y-3">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-md border border-[#DEDCD5] bg-white text-[#226192]">
+              <Loader2 className="h-6 w-6 animate-spin" />
+            </div>
+            <p className="text-sm font-semibold text-[#202A33]">
+              Uploading &amp; Processing PDFs...
             </p>
-          </>
+            <p className="text-xs leading-relaxed text-[#6D747A]">
+              {uploadStatus ||
+                'Extracting text, structured tables, diagrams, evaluating eight chunking methods, and indexing best strategy.'}
+            </p>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#DEDCD5]">
+              <div className="h-full w-1/2 animate-pulse rounded-full bg-[#226192]" />
+            </div>
+          </div>
         ) : (
           <>
-            <FileUp className="h-9 w-9 text-slate-400" />
-            <p className="mt-3 text-sm font-medium text-slate-700">
-              Drag and drop a PDF here, or <span className="text-blue-600 underline">browse</span>
+            <div className="relative flex h-14 w-14 items-center justify-center rounded-md border border-[#DEDCD5] bg-white text-[#226192]">
+              <FileUp className="h-6 w-6" />
+              <span
+                className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full bg-[#EF8557]"
+                aria-hidden="true"
+              />
+            </div>
+
+            <p className="mt-4 text-sm font-semibold text-[#202A33]">
+              Drag and drop one or multiple PDFs here
             </p>
-            <p className="mt-1 text-xs text-slate-500">Supports single PDF upload (max 50 MB)</p>
+            <p className="mt-1 text-xs text-[#6D747A]">
+              Supports batch PDF upload · Up to 50 MB per file · Automatic best-method selection
+            </p>
+
+            <span className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-md bg-[#226192] px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-[#1a4c73] sm:w-auto">
+              Browse PDF Files
+            </span>
           </>
         )}
       </div>
 
-      {uploadStatus && !error && (
-        <div className="mt-4 flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800">
-          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+      {uploadStatus && !isUploading && !error && (
+        <div
+          role="status"
+          className="mt-4 flex items-start gap-2.5 rounded-md border border-[#226192]/25 bg-[#226192]/5 px-4 py-3 text-sm text-[#202A33]"
+        >
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#226192]" />
           <span>{uploadStatus}</span>
         </div>
       )}
 
       {error && (
-        <div className="mt-4 flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-800">
-          <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
+        <div
+          role="alert"
+          className="mt-4 flex items-start gap-2.5 rounded-md border border-[#EF8557]/50 bg-[#EF8557]/10 px-4 py-3 text-sm text-[#9c3e18]"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#EF8557]" />
           <span>{error}</span>
         </div>
       )}
     </div>
   )
 }
-

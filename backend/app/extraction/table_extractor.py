@@ -9,8 +9,21 @@ from app.schemas.document import TableItem
 logger = logging.getLogger(__name__)
 
 
+_PUA_BULLET_RE = re.compile(r"[\uf0b7\uf0a7\uf076\uf0d8\uf0fc\uf0a8\uf0b0]")
+
+
+def _normalize_cell_value(cell: Any) -> str:
+    """Normalize multi-line cell text while preserving clear word boundaries and bullets."""
+    if cell is None:
+        return ""
+    raw_str = _PUA_BULLET_RE.sub("• ", str(cell))
+    lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in raw_str.splitlines()]
+    joined = " ".join(ln for ln in lines if ln)
+    return re.sub(r"\s+", " ", joined).strip()
+
+
 def clean_table_rows(raw_rows: Optional[List[List[Any]]]) -> List[List[str]]:
-    """Normalize cell values and remove completely empty rows."""
+    """Normalize cell values, drop blank rows/columns, and unwrap merged single-cell banners."""
     if not raw_rows:
         return []
 
@@ -18,10 +31,7 @@ def clean_table_rows(raw_rows: Optional[List[List[Any]]]) -> List[List[str]]:
     for row in raw_rows:
         if not row:
             continue
-        cleaned_cells = [
-            re.sub(r"\s+", " ", str(cell)).strip() if cell is not None else ""
-            for cell in row
-        ]
+        cleaned_cells = [_normalize_cell_value(cell) for cell in row]
         if any(cell != "" for cell in cleaned_cells):
             cleaned_rows.append(cleaned_cells)
 
@@ -40,7 +50,17 @@ def clean_table_rows(raw_rows: Optional[List[List[Any]]]) -> List[List[str]]:
     if not non_empty_col_indices:
         return []
 
-    return [[row[idx] for idx in non_empty_col_indices] for row in normalized]
+    aligned = [[row[idx] for idx in non_empty_col_indices] for row in normalized]
+
+    # If row 0 is a single merged banner cell above a multi-column header row, promote row 1 as header
+    while (
+        len(aligned) >= 3
+        and sum(1 for c in aligned[0] if c) == 1
+        and sum(1 for c in aligned[1] if c) >= 2
+    ):
+        aligned.pop(0)
+
+    return aligned
 
 
 def is_valid_table(rows: List[List[str]]) -> bool:
@@ -99,7 +119,7 @@ def extract_page_tables(
     page_number: int,
     start_index: int = 1,
 ) -> Tuple[List[TableItem], List[str]]:
-    """Extract tables from a page using PyMuPDF first and pdfplumber as fallback."""
+    """Extract tables from a page using PyMuPDF first and pdfplumber (with bboxes) as fallback."""
     tables: List[TableItem] = []
     errors: List[str] = []
     next_idx = start_index
@@ -131,14 +151,20 @@ def extract_page_tables(
         logger.warning(msg)
         errors.append(msg)
 
-    # 2. Fallback extractor: pdfplumber (when PyMuPDF found no valid tables or errored)
+    # 2. Fallback extractor: pdfplumber find_tables() (preserves bbox for captions/footnotes)
     if (not tables or pymupdf_failed) and plumber_page is not None:
         try:
-            plumber_tables = plumber_page.extract_tables() or []
-            for raw_rows in plumber_tables:
+            plumber_found = plumber_page.find_tables() or []
+            for p_tbl in plumber_found:
+                raw_rows = p_tbl.extract()
                 cleaned = clean_table_rows(raw_rows)
                 if not is_valid_table(cleaned):
                     continue
+                bbox = (
+                    [round(float(v), 2) for v in p_tbl.bbox]
+                    if getattr(p_tbl, "bbox", None)
+                    else None
+                )
                 tables.append(
                     _build_table_item(
                         rows=cleaned,
@@ -146,7 +172,7 @@ def extract_page_tables(
                         page_number=page_number,
                         index=next_idx,
                         extractor="pdfplumber",
-                        bbox=None,
+                        bbox=bbox,
                     )
                 )
                 next_idx += 1
@@ -163,4 +189,3 @@ def extract_page_tables(
             errors.append(msg)
 
     return tables, errors
-

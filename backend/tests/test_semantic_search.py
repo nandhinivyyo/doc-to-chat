@@ -285,8 +285,10 @@ def test_api_search_validation_and_scope_filter(tmp_path: Path):
 def test_10_real_tgd9_semantic_search_queries():
     settings = get_settings()
     tgd9_vector_dir = settings.vector_store_path / TGD9_DOCUMENT_ID
-    if not (tgd9_vector_dir / "summary.json").is_file():
-        pytest.skip("TGD9 Phase 6 vector store is not present in workspace.")
+    has_active = (tgd9_vector_dir / "active_text" / "index.faiss").is_file()
+    has_legacy = (tgd9_vector_dir / "summary.json").is_file()
+    if not has_active and not has_legacy:
+        pytest.skip("TGD9 vector store is not present in workspace.")
 
     client = TestClient(app)
     queries = [
@@ -304,7 +306,16 @@ def test_10_real_tgd9_semantic_search_queries():
         data = resp.json()
         assert data["query"] == query_text
         assert data["top_k"] == 5
-        assert len(data["searched_stores"]) == 9
+
+        active_method = data.get("active_chunking_method")
+        if active_method:
+            expected_stores = ["active_text"]
+            if (tgd9_vector_dir / "tables" / "index.faiss").is_file():
+                expected_stores.append("tables")
+            assert data["searched_stores"] == expected_stores
+        else:
+            assert len(data["searched_stores"]) == 9
+
         assert len(data["results"]) == 5
 
         scores = [r["score"] for r in data["results"]]
@@ -316,6 +327,8 @@ def test_10_real_tgd9_semantic_search_queries():
             assert item["document_id"] == TGD9_DOCUMENT_ID
             assert item["content_type"] in {"text", "table"}
             assert item["chunking_method"]
+            if active_method and item["content_type"] == "text":
+                assert item["chunking_method"] == active_method
             assert item["page"] >= 1
             assert item["text"].strip()
 
@@ -346,3 +359,57 @@ def test_11_document_overview_queries_retrieve_introduction():
         results = resp.json()["results"]
         assert len(results) == 5
         assert any(r["page"] == 1 and "methane" in r["text"].lower() for r in results)
+
+
+def test_12_search_auto_generates_missing_vector_store_from_chunks(tmp_path: Path):
+    import shutil
+
+    settings = get_settings()
+    src_chunks = settings.chunk_outputs_path / TGD9_DOCUMENT_ID
+    if not (src_chunks / "summary.json").is_file():
+        pytest.skip("TGD9 Phase 4 chunk outputs not present in workspace.")
+
+    isolated_doc = "auto_index_doc_001"
+    dest_chunks = tmp_path / "chunks" / isolated_doc
+    shutil.copytree(src_chunks, dest_chunks)
+
+    # Rewrite document_id inside copied chunk JSON files so IDs stay isolated
+    for json_file in dest_chunks.rglob("*.json"):
+        text = json_file.read_text(encoding="utf-8").replace(TGD9_DOCUMENT_ID, isolated_doc)
+        json_file.write_text(text, encoding="utf-8")
+
+    isolated_settings = Settings(
+        chunk_outputs_dir=str(tmp_path / "chunks"),
+        vector_store_dir=str(tmp_path / "vector_store"),
+        extracted_data_dir=str(tmp_path / "extracted"),
+    )
+    resp = search_document(
+        isolated_doc,
+        SemanticSearchRequest(query="What are the mitigation options?", top_k=3),
+        isolated_settings,
+    )
+    assert len(resp.results) == 3
+    assert all(r.document_id == isolated_doc for r in resp.results)
+
+    doc_vec_dir = tmp_path / "vector_store" / isolated_doc
+    selection_file = dest_chunks / "selection.json"
+    if selection_file.is_file():
+        selection_data = json.loads(selection_file.read_text(encoding="utf-8"))
+        expected_method = selection_data["selected_method"]
+        assert resp.active_chunking_method == expected_method
+        assert "active_text" in resp.searched_stores
+        assert (doc_vec_dir / "active_text" / "index.faiss").is_file()
+        assert (doc_vec_dir / "active_text" / "metadata.json").is_file()
+        manifest_path = doc_vec_dir / "active_text" / "index_manifest.json"
+        assert manifest_path.is_file()
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        assert manifest["document_id"] == isolated_doc
+        assert manifest["chunking_method"] == expected_method
+        assert (doc_vec_dir / "tables" / "index.faiss").is_file()
+        assert all(
+            r.chunking_method == expected_method
+            for r in resp.results
+            if r.content_type == "text"
+        )
+    else:
+        assert (doc_vec_dir / "summary.json").is_file()

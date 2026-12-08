@@ -1,92 +1,119 @@
-import React, { useEffect, useRef, useState } from 'react'
-import { Bot, RotateCcw, Send, User } from 'lucide-react'
-import { chatWithDocument } from '../services/api'
-import type { RagSourceReference } from '../types/document'
+import { useEffect, useRef, useState } from 'react'
+import {
+  AlertCircle,
+  Loader2,
+  MessageSquarePlus,
+  PanelRightClose,
+  PanelRightOpen,
+  RotateCcw,
+  Send,
+  Sparkles,
+  Trash2,
+} from 'lucide-react'
+import { chatAcrossDocuments, chatWithDocument } from '../services/api'
+import type {
+  ChunkingSelectionStatusResponse,
+  ClassifiedDocumentResponse,
+  DocumentExtractionResponse,
+  DocumentSummary,
+  RagImageAttachment,
+  RagSourceReference,
+  RagTableAttachment,
+} from '../types/document'
 import { MarkdownMessage } from './MarkdownMessage'
+import { RagImageGallery } from './RagImageGallery'
+import { RagTableCard } from './RagTableCard'
+import { ChatSourceReferences } from './chat/ChatSourceReferences'
+import { ChatWelcomeState } from './chat/ChatWelcomeState'
+import { DocumentContextSidebar } from './chat/DocumentContextSidebar'
 
-interface RagChatbotPanelProps {
-  documentId: string
-  documentName: string
-}
-
-type ChatMessage = {
+interface UiChatMessage {
   id: string
   role: 'user' | 'assistant'
   content: string
   sources?: RagSourceReference[]
-  retrievedChunks?: number
-  model?: string
-  isWelcome?: boolean
-  isError?: boolean
+  images?: RagImageAttachment[]
+  tables?: RagTableAttachment[]
+  retrievedChunksCount?: number
+  activeMethod?: string | null
+  error?: boolean
+  failedQuestion?: string
 }
 
-const SUGGESTED_QUESTIONS = [
-  'What is casinghead gas?',
-  'What are the mitigation options?',
-  'What are the implementation costs?',
-]
-
-const createWelcomeMessage = (): ChatMessage => ({
-  id: `welcome-${Date.now()}`,
-  role: 'assistant',
-  content: 'Hello! Ask me anything about this document.',
-  isWelcome: true,
-})
-
-const formatSourceLine = (source: RagSourceReference): string => {
-  const detail =
-    source.content_type === 'table'
-      ? 'Table'
-      : source.section_heading ?? 'Text'
-  return `Page ${source.page} — ${detail} — ${source.chunking_method} (${source.chunk_id})`
+export interface RagChatbotPanelProps {
+  documentId: string
+  documentName: string
+  totalDocumentsCount?: number
+  activeSelection?: ChunkingSelectionStatusResponse | null
+  summary?: DocumentSummary | null
+  extraction?: DocumentExtractionResponse | null
+  classification?: ClassifiedDocumentResponse | null
+  defaultTopK?: number
+  autoExpandSources?: boolean
+  onOpenPdfAtPage?: (pageNumber?: number, targetDocumentId?: string) => void
+  onOpenChunkingStudio?: () => void
+  onExploreExtractedContent?: () => void
 }
 
-const GROUNDING_REFUSAL_NORMALIZED =
-  'the requested information is not available in the provided document context'
-const NO_RELEVANT_CONTEXT_NORMALIZED =
-  'no relevant information was found in the document'
-
-const isOutOfDocumentRefusal = (answer: string): boolean => {
-  const normalized = answer.trim().toLowerCase().replace(/[.!?\s]+$/g, '')
+function isOutOfDocumentRefusal(answer: string): boolean {
+  const lower = answer.trim().toLowerCase()
   return (
-    normalized === GROUNDING_REFUSAL_NORMALIZED ||
-    normalized === NO_RELEVANT_CONTEXT_NORMALIZED
+    lower.includes('could not find the answer in the provided document') ||
+    lower.includes('could not find information about') ||
+    lower.includes('not found in the provided document') ||
+    lower.includes('not mentioned in the provided document') ||
+    lower.includes('no information in the provided document') ||
+    lower.includes('does not contain information about')
   )
 }
 
-export const RagChatbotPanel: React.FC<RagChatbotPanelProps> = ({
+export function RagChatbotPanel({
   documentId,
   documentName,
-}) => {
-  const [messages, setMessages] = useState<ChatMessage[]>(() => [createWelcomeMessage()])
+  totalDocumentsCount = 1,
+  activeSelection = null,
+  summary = null,
+  extraction = null,
+  classification = null,
+  defaultTopK = 5,
+  autoExpandSources = false,
+  onOpenPdfAtPage,
+  onOpenChunkingStudio,
+  onExploreExtractedContent,
+}: RagChatbotPanelProps) {
+  const [messages, setMessages] = useState<UiChatMessage[]>([])
   const [input, setInput] = useState('')
-  const [topK, setTopK] = useState<number>(5)
-  const [isLoading, setIsLoading] = useState(false)
-
-  const messagesEndRef = useRef<HTMLDivElement | null>(null)
-  const activeDocumentRef = useRef(documentId)
-  const resetVersionRef = useRef(0)
+  const [topK, setTopK] = useState<number>(defaultTopK)
+  const [searchAllDocs, setSearchAllDocs] = useState<boolean>(false)
 
   useEffect(() => {
-    activeDocumentRef.current = documentId
-    resetVersionRef.current += 1
-    setMessages([createWelcomeMessage()])
+    setTopK(defaultTopK)
+  }, [defaultTopK])
+  const [isLoading, setIsLoading] = useState(false)
+  const [isSidebarOpen, setIsSidebarOpen] = useState(true)
+  const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false)
+  const [showClearConfirm, setShowClearConfirm] = useState(false)
+  const messagesEndRef = useRef<HTMLDivElement | null>(null)
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+
+  useEffect(() => {
+    setMessages([])
     setInput('')
-    setIsLoading(false)
+    setShowClearConfirm(false)
+    setIsMobileDrawerOpen(false)
   }, [documentId])
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages, isLoading])
 
   const sendQuestion = async (rawQuestion: string) => {
     const trimmed = rawQuestion.trim()
     if (!trimmed || isLoading) return
 
-    const requestDocId = documentId
-    const requestResetVersion = resetVersionRef.current
+    setShowClearConfirm(false)
 
-    const userMsg: ChatMessage = {
+    const userMsg: UiChatMessage = {
       id: `user-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       role: 'user',
       content: trimmed,
@@ -97,278 +124,447 @@ export const RagChatbotPanel: React.FC<RagChatbotPanelProps> = ({
     setIsLoading(true)
 
     try {
-      const res = await chatWithDocument(requestDocId, {
-        query: trimmed,
-        top_k: topK,
-      })
+      const response =
+        searchAllDocs && totalDocumentsCount > 1
+          ? await chatAcrossDocuments({
+              query: trimmed,
+              top_k: topK,
+              search_all_documents: true,
+            })
+          : await chatWithDocument(documentId, {
+              query: trimmed,
+              top_k: topK,
+            })
 
-      if (
-        activeDocumentRef.current !== requestDocId ||
-        resetVersionRef.current !== requestResetVersion
-      ) {
-        return
-      }
+      const hideSources =
+        isOutOfDocumentRefusal(response.answer) &&
+        (!response.tables || response.tables.length === 0) &&
+        (!response.images || response.images.length === 0)
 
-      const assistantMsg: ChatMessage = {
+      const assistantMsg: UiChatMessage = {
         id: `assistant-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         role: 'assistant',
-        content: res.answer,
-        sources: res.sources,
-        retrievedChunks: res.retrieved_chunks,
-        model: res.model,
+        content: response.answer,
+        sources: hideSources ? [] : response.sources,
+        images: response.images,
+        tables: response.tables,
+        retrievedChunksCount: response.retrieved_chunks,
+        activeMethod:
+          searchAllDocs && totalDocumentsCount > 1
+            ? 'Per-document Best Method'
+            : response.active_chunking_method ||
+              activeSelection?.selected_method_label ||
+              activeSelection?.selected_method ||
+              null,
       }
+
       setMessages((prev) => [...prev, assistantMsg])
     } catch (err) {
-      if (
-        activeDocumentRef.current !== requestDocId ||
-        resetVersionRef.current !== requestResetVersion
-      ) {
-        return
-      }
+      const message =
+        err instanceof Error ? err.message : 'Unable to generate an answer right now.'
 
-      const rawDetail = err instanceof Error ? err.message.trim() : ''
-      const isSafeDetail =
-        rawDetail.length > 0 &&
-        rawDetail.length < 220 &&
-        !rawDetail.toLowerCase().includes('traceback') &&
-        !rawDetail.toLowerCase().includes('aiza')
-      const content = isSafeDetail
-        ? `Sorry, I couldn't generate an answer. Please try again.\n\n(${rawDetail})`
-        : "Sorry, I couldn't generate an answer. Please try again."
-
-      const errorMsg: ChatMessage = {
+      const errorMsg: UiChatMessage = {
         id: `error-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         role: 'assistant',
-        content,
-        isError: true,
+        content: message,
+        error: true,
+        failedQuestion: trimmed,
       }
       setMessages((prev) => [...prev, errorMsg])
     } finally {
-      if (
-        activeDocumentRef.current === requestDocId &&
-        resetVersionRef.current === requestResetVersion
-      ) {
-        setIsLoading(false)
-      }
+      setIsLoading(false)
+      textareaRef.current?.focus()
     }
   }
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault()
-    void sendQuestion(input)
+  const handleRetry = (failedQuestion?: string) => {
+    if (!failedQuestion || isLoading) return
+    void sendQuestion(failedQuestion)
   }
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault()
+  const resetConversation = () => {
+    setMessages([])
+    setInput('')
+    setShowClearConfirm(false)
+    textareaRef.current?.focus()
+  }
+
+  const handleRequestClear = () => {
+    resetConversation()
+  }
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault()
       void sendQuestion(input)
     }
   }
 
-  const handleClearChat = () => {
-    resetVersionRef.current += 1
-    setMessages([createWelcomeMessage()])
-    setInput('')
-    setIsLoading(false)
-  }
-
-  const showSuggestions = messages.length === 1 && Boolean(messages[0]?.isWelcome) && !isLoading
+  const activeMethodDisplay =
+    activeSelection?.selected_method_label ||
+    activeSelection?.selected_method ||
+    'Structure-Based'
 
   return (
-    <section
-      aria-label="RAG Chatbot"
-      className="rounded-xl border border-indigo-200 bg-white p-5 shadow-sm"
-    >
+    <section className="overflow-hidden rounded-xl border border-[#DEDCD5] bg-white shadow-sm">
       {/* Header */}
-      <div className="flex flex-col gap-1 border-b border-slate-100 pb-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-start gap-2.5">
-          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-indigo-700">
-            <Bot className="h-4 w-4" />
-          </div>
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">
-              RAG Chatbot (Phase 8 — Gemini API)
-            </h2>
-            <p className="text-xs text-slate-600">
-              Document Assistant ·{' '}
-              <span className="font-medium text-slate-800">{documentName}</span>
+      <header className="border-b border-[#DEDCD5] bg-[#F8F7F4] px-4 py-4 sm:px-6">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#226192]">
+              Conversational Intelligence
             </p>
+            <h1 className="mt-1 font-display text-2xl font-semibold text-[#202A33] sm:text-3xl">
+              AI Document Assistant
+            </h1>
+            <p className="mt-1 text-sm text-[#6D747A]">
+              Ask questions, explore insights and discover information inside your documents.
+            </p>
+
+            {/* Context Status Pills */}
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <span
+                className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-[#DEDCD5] bg-white px-2.5 py-1 text-xs font-medium text-[#202A33]"
+                title={documentName}
+              >
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#1F6E58]" />
+                <span className="truncate max-w-[210px] sm:max-w-[320px]">{documentName}</span>
+              </span>
+
+              <span className="inline-flex items-center rounded-md bg-[#E8F2EE] px-2.5 py-1 text-[11px] font-semibold text-[#1F6E58]">
+                Ready for Q&amp;A
+              </span>
+
+              <span className="inline-flex items-center gap-1 rounded-md border border-[#C6DCEB] bg-[#EEF5FA] px-2.5 py-1 text-[11px] font-semibold text-[#226192]">
+                <Sparkles className="h-3 w-3 shrink-0" />
+                <span>
+                  {searchAllDocs && totalDocumentsCount > 1
+                    ? 'Scope: All Uploaded PDFs'
+                    : `Method: ${activeMethodDisplay}`}
+                </span>
+              </span>
+
+              {totalDocumentsCount > 1 && (
+                <div className="inline-flex items-center rounded-md border border-[#DEDCD5] bg-white p-0.5 text-[11px] font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setSearchAllDocs(false)}
+                    className={`rounded px-2 py-0.5 transition ${
+                      !searchAllDocs
+                        ? 'bg-[#226192] text-white'
+                        : 'text-[#6D747A] hover:text-[#202A33]'
+                    }`}
+                  >
+                    Current PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSearchAllDocs(true)}
+                    className={`rounded px-2 py-0.5 transition ${
+                      searchAllDocs
+                        ? 'bg-[#226192] text-white'
+                        : 'text-[#6D747A] hover:text-[#202A33]'
+                    }`}
+                  >
+                    All PDFs ({totalDocumentsCount})
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Header Actions */}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={resetConversation}
+              disabled={isLoading || messages.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#DEDCD5] bg-white px-3 py-1.5 text-xs font-medium text-[#202A33] transition-colors hover:border-[#226192] hover:text-[#226192] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <MessageSquarePlus className="h-3.5 w-3.5" />
+              <span>New Chat</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleRequestClear}
+              disabled={isLoading || messages.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#DEDCD5] bg-white px-3 py-1.5 text-xs font-medium text-[#6D747A] transition-colors hover:border-[#EF8557] hover:text-[#C5542B] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Clear Chat</span>
+            </button>
+
+            {/* Desktop Sidebar Toggle */}
+            <button
+              type="button"
+              onClick={() => setIsSidebarOpen((prev) => !prev)}
+              aria-label={isSidebarOpen ? 'Hide document context' : 'Show document context'}
+              className="hidden lg:inline-flex items-center gap-1.5 rounded-lg border border-[#DEDCD5] bg-white px-3 py-1.5 text-xs font-medium text-[#202A33] transition-colors hover:border-[#226192] hover:text-[#226192]"
+            >
+              {isSidebarOpen ? (
+                <>
+                  <PanelRightClose className="h-3.5 w-3.5 text-[#226192]" />
+                  <span>Hide Context</span>
+                </>
+              ) : (
+                <>
+                  <PanelRightOpen className="h-3.5 w-3.5 text-[#226192]" />
+                  <span>Show Context</span>
+                </>
+              )}
+            </button>
+
+            {/* Mobile Drawer Toggle */}
+            <button
+              type="button"
+              onClick={() => setIsMobileDrawerOpen(true)}
+              aria-label="Open document context drawer"
+              className="inline-flex lg:hidden items-center gap-1.5 rounded-lg border border-[#DEDCD5] bg-white px-3 py-1.5 text-xs font-medium text-[#202A33] transition-colors hover:border-[#226192] hover:text-[#226192]"
+            >
+              <PanelRightOpen className="h-3.5 w-3.5 text-[#226192]" />
+              <span>Document Context</span>
+            </button>
           </div>
         </div>
-        <span className="text-[11px] text-slate-500">
-          Phase 7 FAISS retrieval + grounded Gemini answers
-        </span>
-      </div>
+      </header>
 
-      {/* Scrollable conversation history */}
-      <div
-        role="log"
-        aria-live="polite"
-        aria-label="Chat conversation history"
-        className="mt-4 h-[400px] max-h-[60vh] space-y-4 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/70 p-4"
-      >
-        {messages.map((msg) =>
-          msg.role === 'user' ? (
-            <div key={msg.id} className="flex justify-end">
-              <div className="flex max-w-[85%] items-start gap-2 sm:max-w-[75%]">
-                <div className="rounded-2xl rounded-tr-sm bg-indigo-600 px-4 py-2.5 text-sm text-white shadow-sm">
-                  <p className="mb-0.5 text-[11px] font-semibold uppercase tracking-wide text-indigo-200">
-                    You
-                  </p>
-                  <pre className="whitespace-pre-wrap font-sans leading-relaxed">
-                    {msg.content}
-                  </pre>
-                </div>
-                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-white">
-                  <User className="h-3.5 w-3.5" />
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div key={msg.id} className="flex items-start gap-2.5">
-              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-indigo-700">
-                <Bot className="h-4 w-4" />
-              </div>
-
-                <div
-                  className={`max-w-[88%] rounded-2xl rounded-tl-sm border px-4 py-3 text-sm shadow-sm sm:max-w-[80%] ${
-                    msg.isError
-                      ? 'border-red-200 bg-red-50 text-red-800'
-                      : 'border-slate-200 bg-white text-slate-800'
-                  }`}
-                >
-                  <MarkdownMessage content={msg.content} />
-
-                  {!isOutOfDocumentRefusal(msg.content) &&
-                    msg.sources &&
-                    msg.sources.length > 0 && (
-                      <div className="mt-3 border-t border-slate-100 pt-2.5">
-                        <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                          Sources
-                        </p>
-                        <ul className="mt-1 space-y-1 text-xs text-slate-600">
-                          {msg.sources.map((src) => (
-                            <li
-                              key={`${msg.id}-${src.chunking_method}-${src.chunk_id}-${src.rank}`}
-                              className="flex flex-wrap items-center gap-1.5"
-                            >
-                              <span className="text-indigo-500">•</span>
-                              <span>{formatSourceLine(src)}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-
-                  {msg.model && (
-                    <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
-                      {!isOutOfDocumentRefusal(msg.content) &&
-                        typeof msg.retrievedChunks === 'number' && (
-                          <>
-                            <span>Chunks: {msg.retrievedChunks}</span>
-                            <span>·</span>
-                          </>
-                        )}
-                      <span>Model: {msg.model}</span>
+      {/* Main Split Body */}
+      <div className="relative flex min-h-[540px] lg:min-h-[600px] min-w-0">
+        {/* Conversation Column */}
+        <div className="flex min-w-0 flex-1 flex-col bg-white">
+          <div className="flex-1 space-y-5 overflow-y-auto px-4 py-5 sm:px-6 min-w-0">
+            {messages.length === 0 ? (
+              <ChatWelcomeState
+                documentName={documentName}
+                extraction={extraction}
+                classification={classification}
+                onSelectSuggestion={(question) => void sendQuestion(question)}
+              />
+            ) : (
+              messages.map((msg) =>
+                msg.role === 'user' ? (
+                  <div key={msg.id} className="flex justify-end">
+                    <div className="max-w-[85%] sm:max-w-[75%] rounded-2xl rounded-br-sm bg-[#226192] px-4 py-2.5 text-sm leading-relaxed text-white shadow-sm">
+                      <p className="whitespace-pre-wrap break-words">{msg.content}</p>
                     </div>
-                  )}
+                  </div>
+                ) : (
+                  <div key={msg.id} className="flex justify-start min-w-0">
+                    <div className="w-full max-w-full min-w-0 space-y-3 rounded-2xl rounded-tl-sm border border-[#DEDCD5] bg-[#FAF9F6] px-4 py-3.5 sm:px-5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EAE7DF] pb-2">
+                        <div className="flex items-center gap-2">
+                          <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#226192] text-[10px] font-bold text-white">
+                            AI
+                          </span>
+                          <span className="text-xs font-semibold text-[#202A33]">
+                            AI Document Assistant
+                          </span>
+                        </div>
+
+                        {msg.activeMethod && !msg.error && (
+                          <span className="text-[11px] font-medium text-[#6D747A]">
+                            {msg.activeMethod}
+                            {typeof msg.retrievedChunksCount === 'number'
+                              ? ` · ${msg.retrievedChunksCount} chunks retrieved`
+                              : ''}
+                          </span>
+                        )}
+                      </div>
+
+                      {msg.error ? (
+                        <div className="rounded-lg border border-[#F1BFA9] bg-[#FFF6F2] p-3.5 text-sm text-[#8F3D1E]">
+                          <div className="flex items-start gap-2.5">
+                            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#EF8557]" />
+                            <div className="min-w-0 flex-1 space-y-2">
+                              <p className="font-medium">Unable to complete response</p>
+                              <p className="text-xs leading-relaxed text-[#7A3B23]">
+                                {msg.content}
+                              </p>
+                              {msg.failedQuestion && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRetry(msg.failedQuestion)}
+                                  className="inline-flex items-center gap-1.5 rounded-md border border-[#EF8557] bg-white px-2.5 py-1 text-xs font-semibold text-[#C5542B] transition-colors hover:bg-[#FFF0E8]"
+                                >
+                                  <RotateCcw className="h-3.5 w-3.5" />
+                                  <span>Retry Question</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <MarkdownMessage content={msg.content} />
+
+                          {msg.tables && msg.tables.length > 0 && (
+                            <div className="space-y-3 pt-1 min-w-0">
+                              {msg.tables.map((table) => (
+                                <RagTableCard key={table.table_id} table={table} />
+                              ))}
+                            </div>
+                          )}
+
+                          {msg.images && msg.images.length > 0 && (
+                            <div className="pt-1 min-w-0">
+                              <RagImageGallery images={msg.images} />
+                            </div>
+                          )}
+
+                          {msg.sources && msg.sources.length > 0 && (
+                            <ChatSourceReferences
+                              sources={msg.sources}
+                              onOpenPdfAtPage={onOpenPdfAtPage}
+                              defaultExpanded={autoExpandSources}
+                            />
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ),
+              )
+            )}
+
+            {isLoading && (
+              <div className="flex justify-start">
+                <div className="inline-flex items-center gap-2.5 rounded-2xl rounded-tl-sm border border-[#DEDCD5] bg-[#FAF9F6] px-4 py-3 text-xs font-medium text-[#6D747A]">
+                  <Loader2 className="h-4 w-4 animate-spin text-[#226192]" />
+                  <span>Analyzing document chunks, tables, and visuals...</span>
                 </div>
-            </div>
-          ),
-        )}
+              </div>
+            )}
 
-        {showSuggestions && (
-          <div className="pl-10">
-            <p className="mb-2 text-xs font-medium text-slate-500">Suggested questions:</p>
-            <div className="flex flex-wrap gap-2">
-              {SUGGESTED_QUESTIONS.map((q) => (
-                <button
-                  key={q}
-                  type="button"
-                  onClick={() => void sendQuestion(q)}
-                  className="rounded-full border border-indigo-200 bg-white px-3 py-1.5 text-xs font-medium text-indigo-700 transition hover:border-indigo-300 hover:bg-indigo-50"
-                >
-                  {q}
-                </button>
-              ))}
-            </div>
+            <div ref={messagesEndRef} />
           </div>
-        )}
 
-        {isLoading && (
-          <div className="flex items-start gap-2.5">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-indigo-700">
-              <Bot className="h-4 w-4" />
+          {/* Inline Clear Confirmation */}
+          {showClearConfirm && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#DEDCD5] bg-[#FFF8F4] px-4 py-2.5 text-xs sm:px-6">
+              <span className="font-medium text-[#202A33]">
+                Clear the current conversation history?
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowClearConfirm(false)}
+                  className="rounded-md border border-[#DEDCD5] bg-white px-2.5 py-1 font-medium text-[#6D747A] hover:text-[#202A33]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={resetConversation}
+                  className="rounded-md bg-[#EF8557] px-2.5 py-1 font-semibold text-white hover:bg-[#DC7244]"
+                >
+                  Confirm Clear
+                </button>
+              </div>
             </div>
-            <div className="flex items-center gap-2 rounded-2xl rounded-tl-sm border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600 shadow-sm">
-              <span>Thinking</span>
-              <span className="inline-flex items-center gap-1" aria-hidden="true">
-                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-500 [animation-delay:-0.3s]" />
-                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-500 [animation-delay:-0.15s]" />
-                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-500" />
+          )}
+
+          {/* Sticky Composer */}
+          <div className="border-t border-[#DEDCD5] bg-[#F8F7F4] px-4 py-3.5 sm:px-6">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[#6D747A]">
+              <div className="flex items-center gap-2">
+                <label htmlFor="rag-top-k-select" className="font-medium text-[#202A33]">
+                  Top-K Context:
+                </label>
+                <select
+                  id="rag-top-k-select"
+                  value={topK}
+                  onChange={(e) => setTopK(Number(e.target.value))}
+                  disabled={isLoading}
+                  className="rounded-md border border-[#DEDCD5] bg-white px-2 py-1 text-xs font-medium text-[#202A33] focus:border-[#226192] focus:outline-none"
+                >
+                  <option value={3}>3 chunks</option>
+                  <option value={5}>5 chunks (Default)</option>
+                  <option value={10}>10 chunks</option>
+                </select>
+              </div>
+
+              <span className="hidden sm:inline text-[11px] text-[#6D747A]">
+                Enter to send · Shift+Enter for new line
               </span>
             </div>
+
+            <div className="flex items-end gap-2.5">
+              <textarea
+                ref={textareaRef}
+                rows={2}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={handleKeyDown}
+                placeholder="Ask a question about this document, request a table, or explore an exhibit..."
+                disabled={isLoading}
+                className="min-w-0 flex-1 resize-none rounded-xl border border-[#DEDCD5] bg-white px-3.5 py-2.5 text-sm text-[#202A33] placeholder-[#8A9197] focus:border-[#226192] focus:outline-none disabled:bg-[#F3F1EC]"
+              />
+              <button
+                type="button"
+                onClick={() => void sendQuestion(input)}
+                disabled={isLoading || !input.trim()}
+                aria-label="Send question"
+                className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-[#226192] px-4 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#1B4E75] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {isLoading ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Send className="h-4 w-4" />
+                )}
+                <span className="hidden sm:inline">Send</span>
+              </button>
+            </div>
           </div>
+        </div>
+
+        {/* Desktop Collapsible Document Context Sidebar */}
+        {isSidebarOpen && (
+          <aside className="hidden w-80 shrink-0 border-l border-[#DEDCD5] bg-[#F8F7F4] p-4 lg:block">
+            <DocumentContextSidebar
+              summary={summary}
+              extraction={extraction}
+              classification={classification}
+              activeSelection={activeSelection}
+              onOpenPdf={() => onOpenPdfAtPage?.()}
+              onOpenChunkingStudio={() => onOpenChunkingStudio?.()}
+              onExploreExtractedContent={() => onExploreExtractedContent?.()}
+            />
+          </aside>
         )}
 
-        <div ref={messagesEndRef} />
-      </div>
-
-      {/* Bottom Input Area */}
-      <form onSubmit={handleSubmit} className="mt-3 space-y-2.5">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
-          <textarea
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={handleKeyDown}
-            rows={2}
-            placeholder="Ask a follow-up question..."
-            aria-label="Chat message input"
-            disabled={isLoading}
-            className="w-full flex-1 resize-none rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none disabled:bg-slate-50"
-          />
-
-          <button
-            type="submit"
-            disabled={!input.trim() || isLoading}
-            className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <Send className="h-4 w-4" />
-            <span>Send</span>
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-          <div className="flex items-center gap-2">
-            <label htmlFor="rag-top-k" className="font-medium text-slate-700">
-              Top-K:
-            </label>
-            <select
-              id="rag-top-k"
-              value={topK}
-              onChange={(e) => setTopK(Number(e.target.value))}
-              aria-label="RAG Top K"
-              className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-700 focus:border-indigo-500 focus:outline-none"
-            >
-              <option value={3}>3</option>
-              <option value={5}>5</option>
-              <option value={10}>10</option>
-            </select>
-            <span className="hidden text-[11px] text-slate-400 sm:inline">
-              Press Enter to send · Shift+Enter for new line
-            </span>
+        {/* Mobile Context Drawer Overlay */}
+        {isMobileDrawerOpen && (
+          <div className="fixed inset-0 z-50 flex justify-end lg:hidden">
+            <div
+              className="fixed inset-0 bg-[#202A33]/40 backdrop-blur-[1px]"
+              onClick={() => setIsMobileDrawerOpen(false)}
+              aria-hidden="true"
+            />
+            <div className="relative z-10 h-full w-full max-w-xs overflow-y-auto border-l border-[#DEDCD5] bg-[#F8F7F4] p-4 shadow-xl">
+              <DocumentContextSidebar
+                summary={summary}
+                extraction={extraction}
+                classification={classification}
+                activeSelection={activeSelection}
+                onOpenPdf={() => {
+                  setIsMobileDrawerOpen(false)
+                  onOpenPdfAtPage?.()
+                }}
+                onOpenChunkingStudio={() => {
+                  setIsMobileDrawerOpen(false)
+                  onOpenChunkingStudio?.()
+                }}
+                onExploreExtractedContent={() => {
+                  setIsMobileDrawerOpen(false)
+                  onExploreExtractedContent?.()
+                }}
+                onCloseMobileDrawer={() => setIsMobileDrawerOpen(false)}
+              />
+            </div>
           </div>
-
-          <button
-            type="button"
-            onClick={handleClearChat}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            <span>Clear Chat</span>
-          </button>
-        </div>
-      </form>
+        )}
+      </div>
     </section>
   )
 }

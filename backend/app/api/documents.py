@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import re
 import uuid
@@ -6,6 +7,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
 
+from app.chunking.pipeline import chunk_document
 from app.classification.classifier import classify_document
 from app.classification.storage import load_classified_document
 from app.core.config import Settings, get_settings
@@ -22,6 +24,16 @@ from app.schemas.document import (
     DocumentListResponse,
     DocumentSummary,
 )
+from app.schemas.outline import DocumentOutline
+from app.schemas.rag import ImageSearchResponse
+from app.schemas.search import SemanticSearchRequest
+from app.services.chunking_selection import auto_select_best_chunking_method
+from app.services.document_outline import (
+    load_document_outline,
+    regenerate_document_metadata_and_outline,
+)
+from app.services.image_retriever import retrieve_images_for_query
+from app.vectorstore.image_index import build_and_save_image_index
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/documents", tags=["documents"])
@@ -39,6 +51,19 @@ def get_documents(settings: Settings = Depends(get_settings)) -> DocumentListRes
     """List all processed PDF documents."""
     summaries = list_document_summaries(settings.extracted_storage_path)
     return DocumentListResponse(documents=summaries)
+
+
+def _find_duplicate_document(file_sha256: str, settings: Settings):
+    """Return an already-processed DocumentSummary if the exact PDF bytes were uploaded before."""
+    for summary in list_document_summaries(settings.extracted_storage_path):
+        if summary.file_sha256 == file_sha256:
+            return summary
+        pdf_candidate = settings.pdf_storage_path / f"{summary.document_id}.pdf"
+        if pdf_candidate.is_file():
+            existing_sha = hashlib.sha256(pdf_candidate.read_bytes()).hexdigest()
+            if existing_sha == file_sha256:
+                return summary
+    return None
 
 
 @router.post("/upload", response_model=DocumentSummary, status_code=status.HTTP_201_CREATED)
@@ -80,6 +105,17 @@ async def upload_document(
             detail=f"File '{safe_name}' does not have a valid PDF header (%PDF-).",
         )
 
+    upload_sha256 = hashlib.sha256(content).hexdigest()
+    duplicate = _find_duplicate_document(upload_sha256, settings)
+    if duplicate is not None:
+        logger.info(
+            "Duplicate PDF upload detected for '%s' (sha256=%s); reusing existing document '%s'.",
+            safe_name,
+            upload_sha256[:12],
+            duplicate.document_id,
+        )
+        return duplicate
+
     stem = Path(safe_name).stem[:40]
     document_id = f"{stem}_{uuid.uuid4().hex[:8]}"
 
@@ -114,6 +150,24 @@ async def upload_document(
         )
     except Exception as exc:
         logger.error("Phase 3 classification failed after upload for '%s': %s", document_id, exc)
+
+    try:
+        chunk_document(document_id=document_id, settings=settings)
+        auto_sel = auto_select_best_chunking_method(document_id=document_id, settings=settings)
+        logger.info(
+            "Auto-selected best chunking method for '%s': method='%s', score=%s, vectors=%d",
+            document_id,
+            auto_sel.selected_method,
+            auto_sel.quality_score,
+            auto_sel.active_index_vector_count,
+        )
+    except Exception as exc:
+        logger.error("Automatic chunking/selection failed after upload for '%s': %s", document_id, exc)
+
+    try:
+        build_and_save_image_index(document_id=document_id, settings=settings)
+    except Exception as exc:
+        logger.warning("Image FAISS indexing skipped/failed after upload for '%s': %s", document_id, exc)
 
     return result.summary
 
@@ -202,4 +256,114 @@ def get_extracted_image(
 
     media_type = "image/jpeg" if target.suffix.lower() in (".jpg", ".jpeg") else "image/png"
     return FileResponse(target, media_type=media_type)
+
+
+@router.get("/{document_id}/pdf")
+def get_document_pdf(
+    document_id: str,
+    settings: Settings = Depends(get_settings),
+) -> FileResponse:
+    """Serve the original uploaded PDF file safely for inline viewing."""
+    safe_doc = Path(document_id).name
+    if safe_doc != document_id or ".." in document_id or not safe_doc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid document ID.")
+
+    pdf_dir = settings.pdf_storage_path.resolve()
+    target = (pdf_dir / f"{safe_doc}.pdf").resolve()
+    if not str(target).startswith(str(pdf_dir)) or not target.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Original PDF file for document '{document_id}' not found.",
+        )
+
+    return FileResponse(
+        target,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{safe_doc}.pdf"'},
+    )
+
+
+@router.get("/{document_id}/outline", response_model=DocumentOutline)
+def get_document_outline(
+    document_id: str,
+    settings: Settings = Depends(get_settings),
+) -> DocumentOutline:
+    """Retrieve the structured document outline, generating it safely on demand if missing."""
+    try:
+        return load_document_outline(settings.extracted_storage_path, document_id)
+    except FileNotFoundError:
+        try:
+            return regenerate_document_metadata_and_outline(document_id=document_id, settings=settings)
+        except FileNotFoundError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Document '{document_id}' not found.",
+            ) from exc
+
+
+@router.post("/{document_id}/outline/regenerate", response_model=DocumentOutline)
+def regenerate_outline_and_metadata(
+    document_id: str,
+    settings: Settings = Depends(get_settings),
+) -> DocumentOutline:
+    """Safely re-run spatial metadata enrichment and regenerate outline.json without altering FAISS."""
+    try:
+        return regenerate_document_metadata_and_outline(document_id=document_id, settings=settings)
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Document '{document_id}' not found.",
+        ) from exc
+
+
+@router.post("/{document_id}/images/search", response_model=ImageSearchResponse)
+def search_document_images(
+    document_id: str,
+    payload: SemanticSearchRequest,
+    settings: Settings = Depends(get_settings),
+) -> ImageSearchResponse:
+    """Retrieve matching non-decorative document images via metadata + image FAISS index."""
+    try:
+        res = retrieve_images_for_query(
+            document_id=document_id,
+            query=payload.query,
+            settings=settings,
+            top_k=payload.top_k,
+            force_search=True,
+        )
+        return ImageSearchResponse(
+            query=payload.query,
+            top_k=payload.top_k,
+            document_id=document_id,
+            model=settings.embedding_model_name,
+            total_found=len(res.images),
+            results=res.images,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Document '{document_id}' not found.",
+        ) from exc
+
+
+@router.post("/{document_id}/images/index")
+def rebuild_document_image_index(
+    document_id: str,
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """Build or rebuild the image metadata FAISS index without modifying text or table indexes."""
+    try:
+        count, metadata_path = build_and_save_image_index(document_id=document_id, settings=settings)
+        return {
+            "document_id": document_id,
+            "image_vectors": count,
+            "model": settings.embedding_model_name,
+            "metadata_file": metadata_path.name,
+            "status": "completed",
+        }
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Document '{document_id}' not found.",
+        ) from exc
 

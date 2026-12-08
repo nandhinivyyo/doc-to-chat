@@ -1,3 +1,4 @@
+import hashlib
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,6 +46,8 @@ def extract_pdf_document(
     file_size = pdf_path.stat().st_size
     if file_size == 0:
         raise PDFExtractionError(f"PDF file is empty (0 bytes): {pdf_path.name}")
+
+    file_sha256 = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
 
     doc_name = original_filename or pdf_path.name
     logger.info("Loading PDF '%s' (document_id=%s, size=%d bytes)...", doc_name, document_id, file_size)
@@ -163,7 +166,8 @@ def extract_pdf_document(
             table_counter += len(page_tables)
             page_errors.extend(table_errors)
 
-            # 3. Embedded image extraction
+            # 3. Embedded image & composite diagram extraction
+            page_table_bboxes = [tbl.bbox for tbl in page_tables if tbl.bbox]
             page_images, image_errors = extract_page_images(
                 doc=pymupdf_doc,
                 page=page,
@@ -172,6 +176,7 @@ def extract_pdf_document(
                 page_number=page_num,
                 images_dir=images_dir,
                 start_index=image_counter,
+                table_bboxes=page_table_bboxes,
             )
             all_images.extend(page_images)
             image_counter += len(page_images)
@@ -216,6 +221,7 @@ def extract_pdf_document(
         ocr_used=len(ocr_pages) > 0,
         status="completed_with_warnings" if doc_errors else "completed",
         created_at=datetime.now(timezone.utc),
+        file_sha256=file_sha256,
         errors=doc_errors,
     )
 
