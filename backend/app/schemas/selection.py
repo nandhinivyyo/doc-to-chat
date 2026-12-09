@@ -37,6 +37,12 @@ class ChunkingSelectionRecord(BaseModel):
     selected_method_label: str
     selection_type: Literal["recommended", "manual"]
     quality_score: Optional[float] = None
+    weighted_selection_score: Optional[float] = None
+    relevance_score: Optional[float] = None
+    structural_score: Optional[float] = None
+    relevance_weight: float = 0.45
+    structural_weight: float = 0.55
+    selection_basis: Optional[str] = None
     selection_status: Literal["active", "stale", "insufficient_evidence_fallback"] = "active"
     selected_at: datetime
     evaluation_fingerprint: str
@@ -69,6 +75,12 @@ class ChunkingSelectionStatusResponse(BaseModel):
     selected_method_label: Optional[str] = None
     selection_type: Optional[Literal["recommended", "manual"]] = None
     quality_score: Optional[float] = None
+    weighted_selection_score: Optional[float] = None
+    relevance_score: Optional[float] = None
+    structural_score: Optional[float] = None
+    relevance_weight: float = 0.45
+    structural_weight: float = 0.55
+    selection_basis: Optional[str] = None
     selection_status: Literal["unselected", "active", "stale", "insufficient_evidence_fallback"] = "unselected"
     selected_at: Optional[datetime] = None
     evaluation_fingerprint: Optional[str] = None

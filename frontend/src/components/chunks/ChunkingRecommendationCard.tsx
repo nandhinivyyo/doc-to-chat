@@ -37,11 +37,17 @@ export const ChunkingRecommendationCard: React.FC<ChunkingRecommendationCardProp
 
   const hasActive = Boolean(activeSelection?.has_selection && activeSelection.selected_method)
   const bestMethodLabel =
+    (hasActive ? activeSelection?.selected_method_label : null) ??
     recommendation.recommended_method_label ??
-    activeSelection?.selected_method_label ??
     'Unavailable'
   const targetInspectMethod =
-    recommendation.recommended_method ?? activeSelection?.selected_method ?? null
+    (hasActive ? activeSelection?.selected_method : null) ??
+    recommendation.recommended_method ??
+    null
+  const displayedSelectionScore =
+    activeSelection?.weighted_selection_score ??
+    activeSelection?.quality_score ??
+    recommendation.recommended_score
 
   const activeStatusLabel = isSelecting
     ? 'Selecting & Indexing Automatically...'
@@ -90,13 +96,14 @@ export const ChunkingRecommendationCard: React.FC<ChunkingRecommendationCardProp
           </div>
 
           {/* Primary Headline & Reason */}
-          {!isInsufficient && recommendation.recommended_method_label ? (
+          {!isInsufficient && (bestMethodLabel !== 'Unavailable') ? (
             <div className="space-y-2">
               <h2 className="font-display text-2xl font-semibold text-[#202A33] sm:text-3xl">
-                {recommendation.recommended_method_label}
+                {bestMethodLabel}
               </h2>
               <p className="text-xs font-medium text-[#6D747A]">
-                Top-ranked strategy for <span className="text-[#202A33]">{documentName}</span>
+                Selected RAG strategy specifically for <span className="text-[#202A33]">{documentName}</span>
+                {activeSelection?.selection_basis ? ` · ${activeSelection.selection_basis}` : ''}
               </p>
               <p className="text-sm leading-relaxed text-[#202A33]">
                 <span className="font-semibold text-[#226192]">Reason: </span>
@@ -124,13 +131,18 @@ export const ChunkingRecommendationCard: React.FC<ChunkingRecommendationCardProp
 
             <div>
               <p className="text-[11px] font-semibold uppercase tracking-wider text-[#6D747A]">
-                Score
+                {activeSelection?.weighted_selection_score != null ? 'PDF Chunking Selection Score' : 'Score'}
               </p>
               <p className="mt-1 text-sm font-semibold text-[#226192]">
-                {recommendation.recommended_score !== null
-                  ? `${recommendation.recommended_score.toFixed(1)}/100`
+                {displayedSelectionScore !== null && displayedSelectionScore !== undefined
+                  ? `${displayedSelectionScore.toFixed(1)}/100`
                   : 'Fallback'}
               </p>
+              {activeSelection?.relevance_score != null && activeSelection?.structural_score != null && (
+                <p className="mt-0.5 text-[11px] text-[#6D747A]">
+                  Rel {activeSelection.relevance_score.toFixed(1)} · Str {activeSelection.structural_score.toFixed(1)}
+                </p>
+              )}
             </div>
 
             <div>

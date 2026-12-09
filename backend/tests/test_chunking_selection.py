@@ -415,12 +415,13 @@ def test_6_upload_automatically_evaluates_selects_best_method_and_powers_rag(tmp
         assert up_res.status_code == 201
         doc_id = up_res.json()["document_id"]
 
-        # 8-method evaluation already computed & winner automatically selected without manual API call
-        eval_res = client.get(f"/api/documents/{doc_id}/chunking/evaluation")
-        assert eval_res.status_code == 200
-        eval_data = eval_res.json()
-        assert len(eval_data["methods"]) == 8
-        expected_winner = eval_data["recommendation"]["recommended_method"]
+        # 8-method weighted evaluation already computed & PDF-wise winner automatically selected
+        rel_res = client.get(f"/api/documents/{doc_id}/chunking/relevance")
+        assert rel_res.status_code == 200
+        rel_data = rel_res.json()
+        assert rel_data["status"] == "completed"
+        assert len(rel_data["methods"]) == 8
+        expected_winner = rel_data["best_method_by_selection"]
         assert expected_winner is not None
 
         sel_res = client.get(f"/api/documents/{doc_id}/chunking/selection")
@@ -428,6 +429,7 @@ def test_6_upload_automatically_evaluates_selects_best_method_and_powers_rag(tmp
         sel_data = sel_res.json()
         assert sel_data["has_selection"] is True
         assert sel_data["selected_method"] == expected_winner
+        assert sel_data["weighted_selection_score"] == rel_data["best_selection_score"]
         assert sel_data["selection_status"] == "active"
         assert sel_data["active_index_vector_count"] > 0
         assert sel_data["is_stale"] is False

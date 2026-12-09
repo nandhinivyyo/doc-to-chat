@@ -269,13 +269,40 @@ def run_document_chunking_relevance(
     request: Optional[RelevanceEvaluationRequest] = Body(default=None),
     settings: Settings = Depends(get_settings),
 ) -> DocumentRelevanceEvaluationResponse:
-    """Evaluate Context Relevance Score (%) across all 8 chunking methods via blind Gemini judging."""
+    """Evaluate Context Relevance + weighted selection across all 8 methods and sync active RAG index."""
     try:
-        return evaluate_chunking_relevance(
+        eval_res = evaluate_chunking_relevance(
             document_id=document_id,
             settings=settings,
             request=request,
         )
+        if (
+            eval_res.status == "completed"
+            and eval_res.evaluation_mode == "fast_local"
+            and eval_res.best_method_by_selection
+        ):
+            winner_row = next(
+                (m for m in eval_res.methods if m.method_name == eval_res.best_method_by_selection),
+                None,
+            )
+            rel_pct = round(eval_res.relevance_weight * 100)
+            str_pct = round(eval_res.structural_weight * 100)
+            select_chunking_method(
+                document_id=document_id,
+                request=ChunkingSelectionRequest(
+                    selection_type="recommended",
+                    method=eval_res.best_method_by_selection,
+                    allow_fallback=True,
+                ),
+                settings=settings,
+                weighted_selection_score=winner_row.weighted_selection_score if winner_row else None,
+                relevance_score=winner_row.context_relevance_score_pct if winner_row else None,
+                structural_score=winner_row.overall_quality_score if winner_row else None,
+                relevance_weight=eval_res.relevance_weight,
+                structural_weight=eval_res.structural_weight,
+                selection_basis=f"PDF Chunking Selection Score ({rel_pct}% Context Relevance + {str_pct}% Structural Quality)",
+            )
+        return eval_res
     except FileNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

@@ -113,7 +113,7 @@ class DocumentChunkingEvaluationResponse(BaseModel):
 
 
 class ChunkRelevanceRating(BaseModel):
-    """Relevance judgment (0-5) assigned to one retrieved chunk for a question."""
+    """Relevance estimate (local or 0-5 judge) assigned to one retrieved chunk for a question."""
 
     rank: int
     chunk_id: str
@@ -121,6 +121,11 @@ class ChunkRelevanceRating(BaseModel):
     similarity_score: float
     relevance_rating: Optional[int] = Field(default=None, ge=0, le=5)
     rationale: Optional[str] = None
+    chunk_preview: Optional[str] = None
+    chunk_relevance_score: Optional[float] = None
+    cosine_component: Optional[float] = None
+    coverage_component: Optional[float] = None
+    contrast_component: Optional[float] = None
 
 
 class QuestionRelevanceResult(BaseModel):
@@ -138,43 +143,69 @@ class QuestionRelevanceResult(BaseModel):
 
 
 class MethodRelevanceResult(BaseModel):
-    """Context Relevance Score (%) and breakdown for one chunking method across all questions."""
+    """Context Relevance Score, 7 structural metrics, and weighted selection score for one method."""
 
     method_name: str
     method_label: str
     total_chunks: int
     average_chunk_size: float
     overall_quality_score: float
+    structural_criterion_scores: Dict[str, CriterionScore] = Field(default_factory=dict)
     sum_ratings: Optional[int] = None
     max_possible_ratings: int
     valid_questions_count: int
     total_questions_count: int
     context_relevance_score_pct: Optional[float] = None
+    weighted_selection_score: Optional[float] = None
+    selection_rank: Optional[int] = None
     status: Literal["evaluated", "partial", "failed"]
     error_message: Optional[str] = None
     question_results: List[QuestionRelevanceResult] = Field(default_factory=list)
 
 
 class RelevanceEvaluationRequest(BaseModel):
-    """Request parameters for evaluating 8-method retrieval relevance on a document."""
+    """Request parameters for evaluating 8-method retrieval relevance and weighted selection."""
 
     questions: Optional[List[str]] = None
     top_k: int = Field(default=3, ge=1, le=10)
     refresh: bool = False
+    retry_failed_only: bool = False
+    evaluation_mode: Literal["fast_local", "gemini_llm"] = "fast_local"
+    relevance_weight: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    structural_weight: Optional[float] = Field(default=None, ge=0.0, le=1.0)
 
 
 class DocumentRelevanceEvaluationResponse(BaseModel):
-    """Comparison matrix of Context Relevance Score (%) across all 8 chunking methods."""
+    """PDF-wise comparison matrix across all 8 chunking methods and weighted selection winner."""
 
     document_id: str
     document_name: str
     evaluated_at: Optional[datetime] = None
     top_k: int
     questions: List[str] = Field(default_factory=list)
+    evaluation_mode: Literal["fast_local", "gemini_llm"] = "fast_local"
+    evaluation_duration_ms: Optional[float] = None
+    relevance_weight: float = 0.45
+    structural_weight: float = 0.55
     overall_average_relevance_pct: Optional[float] = None
     best_method_by_relevance: Optional[str] = None
     best_method_label: Optional[str] = None
     best_relevance_score_pct: Optional[float] = None
+    best_method_by_selection: Optional[str] = None
+    best_selection_method_label: Optional[str] = None
+    best_selection_score: Optional[float] = None
+    scoring_methodology_note: Optional[str] = None
     status: Literal["completed", "partial", "failed", "not_evaluated"]
     warning: Optional[str] = None
+    cache_source: Literal["cached", "newly_evaluated", "none"] = "none"
+    is_stale: bool = False
+    stale_reason: Optional[str] = None
+    evaluation_fingerprint: Optional[str] = None
+    document_content_hash: Optional[str] = None
+    chunking_config_hash: Optional[str] = None
+    embedding_model: Optional[str] = None
+    methodology_version: str = "v3.0"
+    question_set_version: str = "v3.0"
+    completed_questions_count: int = 0
+    total_method_questions_count: int = 0
     methods: List[MethodRelevanceResult] = Field(default_factory=list)

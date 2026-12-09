@@ -392,6 +392,14 @@ export const ChunkVisualizationPanel: React.FC<ChunkVisualizationPanelProps> = (
                 documentId={documentId}
                 documentName={documentName}
                 onSelectInspectMethod={handleInspectMethod}
+                onEvaluationCompleted={() => {
+                  void getChunkingSelection(documentId)
+                    .then((sel) => {
+                      setActiveSelection(sel)
+                      onSelectionChange?.(sel)
+                    })
+                    .catch(() => {})
+                }}
               />
             </>
           )}

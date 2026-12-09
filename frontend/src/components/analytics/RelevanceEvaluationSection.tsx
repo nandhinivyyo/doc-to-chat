@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   AlertTriangle,
@@ -6,11 +6,16 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Clock,
+  Database,
   Info,
   Loader2,
   Play,
+  RefreshCw,
   RotateCcw,
+  SlidersHorizontal,
   Sparkles,
+  X,
 } from 'lucide-react'
 import {
   Bar,
@@ -31,35 +36,62 @@ import type {
   DocumentRelevanceEvaluationResponse,
   MethodRelevanceResult,
 } from '../../types/document'
+import {
+  describeCacheBadge,
+  formatDurationMs,
+  formatEvaluatedTimestamp,
+  resolveRerunState,
+  sortMethodsForComparison,
+} from './relevanceHelpers'
 
 interface RelevanceEvaluationSectionProps {
   documentId: string | null
   documentName?: string | null
   onSelectInspectMethod?: (method: ChunkMethodName) => void
+  onEvaluationCompleted?: () => void
 }
 
-function ratingBadgeClass(rating: number | null): string {
-  if (rating === null) return 'border-[#DEDCD5] bg-[#F8F7F4] text-[#6D747A]'
-  if (rating >= 4) return 'border-emerald-200 bg-emerald-50 text-emerald-800'
-  if (rating >= 3) return 'border-[#226192]/30 bg-[#226192]/10 text-[#226192]'
-  if (rating >= 2) return 'border-[#EF8557]/40 bg-[#EF8557]/10 text-[#9c3e18]'
+function scoreBadgeClass(score: number | null | undefined): string {
+  if (score === null || score === undefined) return 'border-[#DEDCD5] bg-[#F8F7F4] text-[#6D747A]'
+  if (score >= 70) return 'border-emerald-200 bg-emerald-50 text-emerald-800'
+  if (score >= 50) return 'border-[#226192]/30 bg-[#226192]/10 text-[#226192]'
+  if (score >= 30) return 'border-[#EF8557]/40 bg-[#EF8557]/10 text-[#9c3e18]'
   return 'border-rose-200 bg-rose-50 text-rose-800'
+}
+
+function cacheBadgeClasses(tone: 'cached' | 'fresh' | 'stale' | 'none'): string {
+  switch (tone) {
+    case 'fresh':
+      return 'border-emerald-200 bg-emerald-50 text-emerald-800'
+    case 'cached':
+      return 'border-[#226192]/30 bg-[#226192]/10 text-[#226192]'
+    case 'stale':
+      return 'border-[#EF8557]/60 bg-[#EF8557]/15 text-[#9c3e18]'
+    default:
+      return 'border-[#DEDCD5] bg-[#F8F7F4] text-[#6D747A]'
+  }
 }
 
 export function RelevanceEvaluationSection({
   documentId,
   documentName,
   onSelectInspectMethod,
+  onEvaluationCompleted,
 }: RelevanceEvaluationSectionProps) {
   const [data, setData] = useState<DocumentRelevanceEvaluationResponse | null>(null)
   const [defaultQuestions, setDefaultQuestions] = useState<string[]>([])
   const [questionsText, setQuestionsText] = useState<string>('')
   const [topK, setTopK] = useState<number>(3)
+  const [relevancePctWeight, setRelevancePctWeight] = useState<number>(45)
+  const [structuralPctWeight, setStructuralPctWeight] = useState<number>(55)
   const [isLoading, setIsLoading] = useState<boolean>(false)
   const [isRunning, setIsRunning] = useState<boolean>(false)
+  const [isRetryingFailed, setIsRetryingFailed] = useState<boolean>(false)
   const [requestError, setRequestError] = useState<string | null>(null)
+  const [rerunNotice, setRerunNotice] = useState<string | null>(null)
   const [expandedMethod, setExpandedMethod] = useState<ChunkMethodName | null>(null)
   const [showConfig, setShowConfig] = useState<boolean>(false)
+  const detailPanelRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     if (!documentId) {
@@ -67,6 +99,7 @@ export function RelevanceEvaluationSection({
       setDefaultQuestions([])
       setQuestionsText('')
       setRequestError(null)
+      setRerunNotice(null)
       setExpandedMethod(null)
       return
     }
@@ -74,6 +107,7 @@ export function RelevanceEvaluationSection({
     let cancelled = false
     setIsLoading(true)
     setRequestError(null)
+    setRerunNotice(null)
     setExpandedMethod(null)
 
     getChunkingRelevanceEvaluation(documentId)
@@ -83,8 +117,15 @@ export function RelevanceEvaluationSection({
         setDefaultQuestions(res.questions)
         setQuestionsText(res.questions.join('\n'))
         setTopK(res.top_k || 3)
-        if (res.best_method_by_relevance) {
-          setExpandedMethod(res.best_method_by_relevance)
+        if (res.relevance_weight !== undefined && res.structural_weight !== undefined) {
+          setRelevancePctWeight(Math.round(res.relevance_weight * 100))
+          setStructuralPctWeight(Math.round(res.structural_weight * 100))
+        }
+        const initialFocus = res.best_method_by_selection || res.best_method_by_relevance
+        if (initialFocus) {
+          setExpandedMethod(initialFocus)
+        } else if (res.methods.length > 0) {
+          setExpandedMethod(res.methods[0].method_name)
         }
       })
       .catch((err) => {
@@ -92,7 +133,7 @@ export function RelevanceEvaluationSection({
         setRequestError(
           err instanceof Error
             ? err.message
-            : 'Unable to load context relevance evaluation status.',
+            : 'Unable to load saved PDF evaluation results.',
         )
       })
       .finally(() => {
@@ -113,6 +154,12 @@ export function RelevanceEvaluationSection({
     [questionsText],
   )
 
+  const handleRelevanceWeightChange = (val: number) => {
+    const clamped = Math.max(0, Math.min(100, val))
+    setRelevancePctWeight(clamped)
+    setStructuralPctWeight(100 - clamped)
+  }
+
   const handleRunEvaluation = async () => {
     if (!documentId) return
     if (parsedQuestions.length === 0) {
@@ -122,24 +169,73 @@ export function RelevanceEvaluationSection({
 
     setIsRunning(true)
     setRequestError(null)
+    setRerunNotice(null)
     try {
       const res = await runChunkingRelevanceEvaluation(documentId, {
         questions: parsedQuestions,
         top_k: topK,
         refresh: true,
+        retry_failed_only: false,
+        evaluation_mode: 'fast_local',
+        relevance_weight: relevancePctWeight / 100,
+        structural_weight: structuralPctWeight / 100,
       })
-      setData(res)
-      if (res.best_method_by_relevance) {
-        setExpandedMethod(res.best_method_by_relevance)
+      const { nextData, preservedWarning } = resolveRerunState(data, res)
+      setData(nextData)
+      setRerunNotice(preservedWarning)
+      const winnerFocus = nextData.best_method_by_selection || nextData.best_method_by_relevance
+      if (winnerFocus) {
+        setExpandedMethod(winnerFocus)
+      } else if (nextData.methods.length > 0) {
+        setExpandedMethod(nextData.methods[0].method_name)
+      }
+      if (res.status === 'completed') {
+        onEvaluationCompleted?.()
       }
     } catch (err) {
       setRequestError(
         err instanceof Error
           ? err.message
-          : 'Failed to run context relevance evaluation.',
+          : 'Failed to run PDF chunking evaluation.',
       )
     } finally {
       setIsRunning(false)
+    }
+  }
+
+  const handleRetryFailed = async () => {
+    if (!documentId) return
+    setIsRetryingFailed(true)
+    setRequestError(null)
+    setRerunNotice(null)
+    try {
+      const res = await runChunkingRelevanceEvaluation(documentId, {
+        questions: parsedQuestions.length > 0 ? parsedQuestions : data?.questions,
+        top_k: data?.top_k || topK,
+        refresh: false,
+        retry_failed_only: true,
+        evaluation_mode: data?.evaluation_mode || 'fast_local',
+        relevance_weight: relevancePctWeight / 100,
+        structural_weight: structuralPctWeight / 100,
+      })
+      setData(res)
+      const winnerFocus = res.best_method_by_selection || res.best_method_by_relevance
+      if (winnerFocus) {
+        setExpandedMethod(winnerFocus)
+      } else if (res.methods.length > 0) {
+        setExpandedMethod(res.methods[0].method_name)
+      }
+      if (res.status === 'completed') {
+        onEvaluationCompleted?.()
+      }
+    } catch (err) {
+      setRequestError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to retry incomplete evaluations.',
+      )
+    } finally {
+      setIsRetryingFailed(false)
     }
   }
 
@@ -148,18 +244,20 @@ export function RelevanceEvaluationSection({
       setQuestionsText(defaultQuestions.join('\n'))
     }
     setTopK(3)
+    setRelevancePctWeight(45)
+    setStructuralPctWeight(55)
     setRequestError(null)
   }
 
+  const isComparisonComplete = data?.status === 'completed'
+
   const sortedMethods = useMemo<MethodRelevanceResult[]>(() => {
     if (!data?.methods?.length) return []
-    return [...data.methods].sort((a, b) => {
-      const aScore = a.context_relevance_score_pct ?? -1
-      const bScore = b.context_relevance_score_pct ?? -1
-      if (bScore !== aScore) return bScore - aScore
-      return b.overall_quality_score - a.overall_quality_score
-    })
-  }, [data])
+    return sortMethodsForComparison(data.methods, Boolean(isComparisonComplete))
+  }, [data, isComparisonComplete])
+
+  const activeWinnerMethod =
+    data?.best_method_by_selection ?? data?.best_method_by_relevance ?? null
 
   const chartData = useMemo(
     () =>
@@ -167,41 +265,87 @@ export function RelevanceEvaluationSection({
         method: m.method_name,
         label: m.method_label.replace(' Chunking', ''),
         fullLabel: m.method_label,
+        selectionScore: m.weighted_selection_score ?? 0,
         relevanceScore: m.context_relevance_score_pct ?? 0,
-        hasValidScore: m.context_relevance_score_pct !== null,
-        sumRatings: m.sum_ratings,
-        maxRatings: m.max_possible_ratings,
-        qualityScore: m.overall_quality_score,
-        isBest: m.method_name === data?.best_method_by_relevance,
+        structuralScore: m.overall_quality_score,
+        hasValidScore: (m.weighted_selection_score ?? m.context_relevance_score_pct) !== null,
+        isBest: isComparisonComplete && m.method_name === activeWinnerMethod,
       })),
-    [sortedMethods, data?.best_method_by_relevance],
+    [sortedMethods, activeWinnerMethod, isComparisonComplete],
   )
 
   const selectedMethodDetail = useMemo(
-    () => sortedMethods.find((m) => m.method_name === expandedMethod) ?? sortedMethods[0] ?? null,
+    () =>
+      expandedMethod
+        ? sortedMethods.find((m) => m.method_name === expandedMethod) ?? null
+        : null,
     [sortedMethods, expandedMethod],
   )
+
+  const handleToggleMethodDetails = (methodName: ChunkMethodName) => {
+    setExpandedMethod((curr) => {
+      const next = curr === methodName ? null : methodName
+      if (next !== null) {
+        window.setTimeout(() => {
+          detailPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+        }, 40)
+      }
+      return next
+    })
+  }
+
+  const cacheBadge = useMemo(
+    () => (data ? describeCacheBadge(data) : { label: 'Not Evaluated', tone: 'none' as const }),
+    [data],
+  )
+
+  const busy = isRunning || isRetryingFailed
 
   if (!documentId) {
     return null
   }
 
+  const displayPdfName = documentName || data?.document_name || 'Selected PDF'
+  const effectiveRelPct = data?.relevance_weight !== undefined ? Math.round(data.relevance_weight * 100) : relevancePctWeight
+  const effectiveStrPct = data?.structural_weight !== undefined ? Math.round(data.structural_weight * 100) : structuralPctWeight
+
   return (
     <section
-      aria-label="Context Relevance Score Evaluation Matrix"
+      aria-label="PDF Chunking Selection Score Evaluation Matrix"
       className="space-y-6 rounded-lg border border-[#DEDCD5] bg-white p-6"
     >
-      {/* Header */}
+      {/* Header & Persistence Metadata */}
       <div className="flex flex-col gap-4 border-b border-[#DEDCD5] pb-4 lg:flex-row lg:items-start lg:justify-between">
-        <div>
-          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#226192]">
-            Retrieval Quality Benchmark
-          </p>
-          <h2 className="mt-1 font-display text-2xl font-semibold text-[#202A33]">
-            Context Relevance Score (%) Matrix
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#226192]">
+              PDF-Wise Weighted Strategy Selection
+            </p>
+            {data && (
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${cacheBadgeClasses(cacheBadge.tone)}`}
+              >
+                <Database className="h-3 w-3" />
+                {cacheBadge.label}
+              </span>
+            )}
+            {data && data.evaluated_at && (
+              <span className="inline-flex items-center gap-1 text-[11px] text-[#6D747A]">
+                <Clock className="h-3 w-3" />
+                Last evaluated: {formatEvaluatedTimestamp(data.evaluated_at)}
+                {data.evaluation_duration_ms !== null && data.evaluation_duration_ms !== undefined
+                  ? ` (${formatDurationMs(data.evaluation_duration_ms)})`
+                  : ''}
+              </span>
+            )}
+          </div>
+          <h2 className="font-display text-2xl font-semibold text-[#202A33]">
+            PDF Chunking Selection Score — {displayPdfName}
           </h2>
-          <p className="mt-1 max-w-3xl text-xs leading-relaxed text-[#6D747A] sm:text-sm">
-            Evaluates how effectively each of the eight chunking strategies retrieves relevant context for representative document questions using blind 0–5 grading across the same queries and Top-K depth.
+          <p className="max-w-3xl text-xs leading-relaxed text-[#6D747A] sm:text-sm">
+            Evaluates all eight chunking methods specifically for this PDF combining{' '}
+            <strong className="text-[#202A33]">{effectiveRelPct}% Context Relevance</strong> (Top-{topK} retrieval across {parsedQuestions.length} representative questions) and{' '}
+            <strong className="text-[#202A33]">{effectiveStrPct}% Structural Quality</strong> (all seven structural metrics), then automatically binds the highest-scoring method to FAISS & RAG.
           </p>
         </div>
 
@@ -213,7 +357,7 @@ export function RelevanceEvaluationSection({
             <select
               id="relevance-top-k"
               value={topK}
-              disabled={isRunning}
+              disabled={busy}
               onChange={(e) => setTopK(Number(e.target.value))}
               className="bg-transparent font-semibold text-[#202A33] focus:outline-none"
             >
@@ -228,12 +372,34 @@ export function RelevanceEvaluationSection({
             onClick={() => setShowConfig((prev) => !prev)}
             className="inline-flex items-center gap-1.5 rounded-md border border-[#DEDCD5] bg-white px-3 py-1.5 text-xs font-semibold text-[#202A33] transition hover:border-[#226192]"
           >
-            {showConfig ? 'Hide Questions' : `Questions (${parsedQuestions.length})`}
+            <SlidersHorizontal className="h-3.5 w-3.5 text-[#226192]" />
+            {showConfig ? 'Hide Config' : `Weights & Questions (${parsedQuestions.length})`}
           </button>
+
+          {data && (data.status === 'partial' || data.status === 'failed') && (
+            <button
+              type="button"
+              disabled={busy || isLoading}
+              onClick={() => void handleRetryFailed()}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#EF8557] bg-[#EF8557]/10 px-3.5 py-1.5 text-xs font-semibold text-[#9c3e18] transition hover:bg-[#EF8557]/20 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {isRetryingFailed ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Retrying...
+                </>
+              ) : (
+                <>
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Retry Failed Questions
+                </>
+              )}
+            </button>
+          )}
 
           <button
             type="button"
-            disabled={isRunning || isLoading || parsedQuestions.length === 0}
+            disabled={busy || isLoading || parsedQuestions.length === 0}
             onClick={() => void handleRunEvaluation()}
             className="inline-flex items-center gap-2 rounded-md bg-[#226192] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-[#1a4c73] disabled:cursor-not-allowed disabled:opacity-60"
           >
@@ -245,38 +411,71 @@ export function RelevanceEvaluationSection({
             ) : (
               <>
                 <Play className="h-3.5 w-3.5" />
-                {data && data.status !== 'not_evaluated' ? 'Re-run Relevance Eval' : 'Evaluate Relevance'}
+                {data && data.status !== 'not_evaluated' ? 'Re-evaluate' : 'Evaluate Now'}
               </>
             )}
           </button>
         </div>
       </div>
 
-      {/* Scope Distinction Notice */}
+      {/* Methodology & Non-Accuracy Notice */}
       <div className="flex items-start gap-2.5 rounded-lg border border-[#DEDCD5] bg-[#F8F7F4] px-4 py-3 text-xs text-[#6D747A]">
         <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#226192]" />
         <p className="leading-relaxed">
-          <strong className="font-semibold text-[#202A33]">Retrieval Context Relevance vs. Chatbot Answer Accuracy:</strong>{' '}
-          Context Relevance Score measures only whether retrieved Top-K chunks contain pertinent facts (scored 0–5 blindly without exposing chunking method names: <span className="font-medium text-[#202A33]">(Sum of Ratings / Max Possible Ratings) × 100</span>). It does not evaluate final LLM answer fluency or completeness.
+          <strong className="font-semibold text-[#202A33]">Retrieval Relevance Estimate (Not Chatbot Answer Accuracy):</strong>{' '}
+          {data?.scoring_methodology_note ||
+            'Context Relevance Score is estimated locally using batched all-MiniLM-L6-v2 embeddings, FAISS rank-aware DCG weighting, query term/bigram coverage, and corpus contrast, then combined with structural metrics (0–100). These metrics measure retrieval quality and chunk structure, not final Gemini answer correctness.'}
         </p>
       </div>
 
-      {/* Collapsible Evaluation Question Set Editor */}
+      {/* Collapsible Weights + Evaluation Question Set Editor */}
       {showConfig && (
-        <div className="space-y-3 rounded-lg border border-[#DEDCD5] bg-[#F8F7F4] p-4">
+        <div className="space-y-4 rounded-lg border border-[#DEDCD5] bg-[#F8F7F4] p-4">
+          <div className="grid grid-cols-1 gap-4 border-b border-[#DEDCD5] pb-3 sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor="rel-weight-slider"
+                className="flex items-center justify-between text-xs font-semibold text-[#202A33]"
+              >
+                <span>Context Relevance Weight</span>
+                <span className="text-[#226192]">{relevancePctWeight}%</span>
+              </label>
+              <input
+                id="rel-weight-slider"
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={relevancePctWeight}
+                disabled={busy}
+                onChange={(e) => handleRelevanceWeightChange(Number(e.target.value))}
+                className="mt-1.5 w-full accent-[#226192]"
+              />
+            </div>
+            <div>
+              <div className="flex items-center justify-between text-xs font-semibold text-[#202A33]">
+                <span>Structural Quality Weight</span>
+                <span className="text-[#226192]">{structuralPctWeight}%</span>
+              </div>
+              <p className="mt-2 text-[11px] text-[#6D747A]">
+                Automatically balanced to 100% total weight ({relevancePctWeight}% relevance + {structuralPctWeight}% structural).
+              </p>
+            </div>
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-xs font-semibold uppercase tracking-wide text-[#202A33]">
                 Representative Evaluation Dataset ({parsedQuestions.length} questions)
               </h3>
               <p className="text-[11px] text-[#6D747A]">
-                All eight chunking methods are tested against this exact question list and Top-{topK} retrieval setting. One question per line.
+                All eight chunking methods for {displayPdfName} are tested against this identical question list and Top-{topK} retrieval setting.
               </p>
             </div>
             <button
               type="button"
               onClick={handleResetDefaults}
-              disabled={isRunning}
+              disabled={busy}
               className="inline-flex items-center gap-1 rounded border border-[#DEDCD5] bg-white px-2.5 py-1 text-[11px] font-medium text-[#202A33] hover:border-[#226192]"
             >
               <RotateCcw className="h-3 w-3" />
@@ -284,17 +483,42 @@ export function RelevanceEvaluationSection({
             </button>
           </div>
           <textarea
-            rows={4}
+            rows={5}
             value={questionsText}
-            disabled={isRunning}
+            disabled={busy}
             onChange={(e) => setQuestionsText(e.target.value)}
             placeholder="Enter one representative evaluation question per line..."
-            className="w-full rounded-md border border-[#DEDCD5] bg-white px-3 py-2 text-xs text-[#202A33] focus:border-[#226192] focus:outline-none"
+            className="w-full rounded-md border border-[#DEDCD5] bg-white px-3 py-2 text-xs leading-relaxed text-[#202A33] focus:border-[#226192] focus:outline-none"
           />
         </div>
       )}
 
-      {/* Error / Warning States */}
+      {/* Stale Cache Notice */}
+      {data && data.is_stale && data.status !== 'not_evaluated' && (
+        <div className="flex items-start gap-2.5 rounded-lg border border-[#EF8557] bg-[#EF8557]/10 px-4 py-3 text-xs text-[#9c3e18]">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <div>
+            <p className="font-semibold">Saved Results Are Outdated</p>
+            <p className="mt-0.5 leading-relaxed">
+              {data.stale_reason || 'Document data or evaluation weights/configuration changed since this cached run.'}{' '}
+              Click <strong className="font-semibold">Re-evaluate</strong> to refresh scores and active RAG selection.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Preserved Cache Warning on Failed Re-run */}
+      {rerunNotice && (
+        <div className="flex items-start gap-2.5 rounded-lg border border-[#EF8557] bg-[#EF8557]/10 px-4 py-3 text-xs text-[#9c3e18]">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <div>
+            <p className="font-semibold">Re-evaluation Incomplete — Saved Results Preserved</p>
+            <p className="mt-0.5 leading-relaxed">{rerunNotice}</p>
+          </div>
+        </div>
+      )}
+
+      {/* Request Error */}
       {requestError && (
         <div className="flex items-start gap-2.5 rounded-lg border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-900">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" />
@@ -305,6 +529,7 @@ export function RelevanceEvaluationSection({
         </div>
       )}
 
+      {/* Partial / Failed Banner */}
       {data && (data.status === 'failed' || data.status === 'partial') && data.warning && (
         <div
           className={`flex items-start gap-2.5 rounded-lg border px-4 py-3 text-xs ${
@@ -317,100 +542,114 @@ export function RelevanceEvaluationSection({
           <div>
             <p className="font-semibold">
               {data.status === 'failed'
-                ? 'Context Relevance Evaluation Could Not Complete'
-                : 'Partial Relevance Evaluation Completed'}
+                ? 'Evaluation Failed'
+                : 'Partial Evaluation — Comparative Ranking Withheld'}
             </p>
             <p className="mt-0.5 leading-relaxed">{data.warning}</p>
           </div>
         </div>
       )}
 
-      {/* Loading / Not Yet Evaluated */}
+      {/* Main Content */}
       {isLoading ? (
         <div className="flex items-center justify-center gap-2 rounded-lg border border-[#DEDCD5] bg-[#F8F7F4] py-12 text-sm text-[#6D747A]">
           <Loader2 className="h-4 w-4 animate-spin text-[#226192]" />
-          <span>Checking saved context relevance evaluation...</span>
+          <span>Loading persisted PDF evaluation results...</span>
         </div>
       ) : !data || data.status === 'not_evaluated' ? (
         <div className="rounded-lg border border-dashed border-[#DEDCD5] bg-[#F8F7F4] px-6 py-8 text-center">
           <Sparkles className="mx-auto h-6 w-6 text-[#226192]" />
           <h3 className="mt-2 font-display text-lg font-semibold text-[#202A33]">
-            Ready to Benchmark Retrieval Relevance
+            Ready to Evaluate & Select Best Method for {displayPdfName}
           </h3>
           <p className="mx-auto mt-1 max-w-xl text-xs leading-relaxed text-[#6D747A]">
-            Click <strong className="text-[#202A33]">Evaluate Relevance</strong> above to score Top-{topK} retrieved passages across all eight chunking methods for{' '}
-            <span className="font-medium text-[#202A33]">{documentName || data?.document_name || 'this document'}</span>{' '}
-            using {parsedQuestions.length} representative question(s).
+            Click <strong className="text-[#202A33]">Evaluate Now</strong> to benchmark all eight chunking methods locally ({relevancePctWeight}% Context Relevance + {structuralPctWeight}% Structural Quality) across {parsedQuestions.length} representative questions and Top-{topK} retrieval. Results are saved permanently.
           </p>
         </div>
       ) : (
         <div className="space-y-6">
           {/* Summary KPI Strip */}
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
             <div className="rounded-lg border border-[#EF8557]/60 bg-[#EF8557]/10 p-4">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold uppercase tracking-wide text-[#9c3e18]">
-                  Highest Context Relevance
+                  Selected Best Method
                 </span>
                 <Award className="h-4 w-4 text-[#EF8557]" />
               </div>
               <p className="mt-1.5 font-display text-lg font-semibold text-[#202A33]">
-                {data.best_method_label ?? 'Unavailable'}
+                {isComparisonComplete
+                  ? data.best_selection_method_label ?? data.best_method_label ?? 'Unavailable'
+                  : 'Pending Completion'}
               </p>
               <p className="mt-0.5 text-xs font-semibold text-[#9c3e18]">
-                {data.best_relevance_score_pct !== null
-                  ? `${data.best_relevance_score_pct.toFixed(1)}% Context Relevance`
-                  : 'Evaluation failed'}
+                {isComparisonComplete && data.best_selection_score != null
+                  ? `${data.best_selection_score.toFixed(1)}/100 PDF Selection Score`
+                  : isComparisonComplete && data.best_relevance_score_pct !== null
+                    ? `${data.best_relevance_score_pct.toFixed(1)} Relevance Score`
+                    : 'Requires all 8 methods'}
               </p>
             </div>
 
             <div className="rounded-lg border border-[#DEDCD5] bg-[#F8F7F4] p-4">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-[#6D747A]">
-                Overall Average Relevance
+                Selection Formula
               </span>
-              <p className="mt-1.5 font-display text-2xl font-semibold text-[#226192]">
-                {data.overall_average_relevance_pct !== null
-                  ? `${data.overall_average_relevance_pct.toFixed(1)}%`
-                  : 'N/A'}
+              <p className="mt-1.5 font-display text-lg font-semibold text-[#226192]">
+                {effectiveRelPct}% / {effectiveStrPct}%
               </p>
               <p className="mt-0.5 text-[11px] text-[#6D747A]">
-                Mean across valid evaluated methods
+                Context Relevance + Structural Quality
               </p>
             </div>
 
             <div className="rounded-lg border border-[#DEDCD5] bg-[#F8F7F4] p-4">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-[#6D747A]">
-                Evaluation Configuration
+                Average Context Relevance
+              </span>
+              <p className="mt-1.5 font-display text-2xl font-semibold text-[#226192]">
+                {isComparisonComplete && data.overall_average_relevance_pct !== null
+                  ? `${data.overall_average_relevance_pct.toFixed(1)}/100`
+                  : 'Incomplete'}
+              </p>
+              <p className="mt-0.5 text-[11px] text-[#6D747A]">
+                {data.completed_questions_count}/{data.total_method_questions_count} evaluations · {formatDurationMs(data.evaluation_duration_ms)}
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-[#DEDCD5] bg-[#F8F7F4] p-4">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#6D747A]">
+                Benchmark Config
               </span>
               <p className="mt-1.5 font-display text-lg font-semibold text-[#202A33]">
                 {data.questions.length} Questions · Top-{data.top_k}
               </p>
-              <p className="mt-0.5 text-[11px] text-[#6D747A]">
-                Identical query set & blind 0–5 scale
+              <p className="mt-0.5 truncate text-[11px] capitalize text-[#6D747A]">
+                Status: <strong className="text-[#202A33]">{data.status}</strong> · {data.evaluation_mode || 'fast_local'}
               </p>
             </div>
           </div>
 
-          {/* Bar Chart Comparing Context Relevance Score (%) Across All 8 Methods */}
-          {chartData.some((d) => d.hasValidScore) && (
+          {/* Horizontal Bar Chart Comparing Weighted PDF Chunking Selection Score */}
+          {isComparisonComplete && chartData.some((d) => d.hasValidScore) && (
             <div className="rounded-lg border border-[#DEDCD5] bg-[#F8F7F4] p-5">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="text-sm font-semibold text-[#202A33]">
-                    Context Relevance Score Comparison Across All 8 Chunking Methods
+                    PDF Chunking Selection Score Across All 8 Methods ({displayPdfName})
                   </h3>
                   <p className="text-xs text-[#6D747A]">
-                    Higher percentage indicates retrieved chunks contain more directly relevant information for the evaluation queries.
+                    Combined score ({effectiveRelPct}% Context Relevance + {effectiveStrPct}% Structural Quality) normalized on a 0–100 scale.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#6D747A]">
                   <span className="inline-flex items-center gap-1.5">
                     <span className="h-2.5 w-2.5 rounded-sm bg-[#EF8557]" />
-                    Highest Relevance
+                    Selected for This PDF
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <span className="h-2.5 w-2.5 rounded-sm bg-[#226192]" />
-                    Other Methods
+                    Candidate Methods
                   </span>
                 </div>
               </div>
@@ -426,7 +665,6 @@ export function RelevanceEvaluationSection({
                     <XAxis
                       type="number"
                       domain={[0, 100]}
-                      tickFormatter={(v) => `${v}%`}
                       tick={{ fontSize: 11, fill: '#6D747A' }}
                       stroke="#DEDCD5"
                     />
@@ -448,15 +686,15 @@ export function RelevanceEvaluationSection({
                       formatter={(value, _name, item) => {
                         const payload = item?.payload as (typeof chartData)[number] | undefined
                         if (!payload?.hasValidScore) {
-                          return ['Evaluation failed', 'Context Relevance']
+                          return ['Incomplete', 'PDF Selection Score']
                         }
                         return [
-                          `${Number(value).toFixed(1)}% (${payload.sumRatings ?? 0}/${payload.maxRatings} pts)`,
+                          `${Number(value).toFixed(1)}/100 (Rel ${payload.relevanceScore.toFixed(1)} · Str ${payload.structuralScore.toFixed(1)})`,
                           payload.fullLabel,
                         ]
                       }}
                     />
-                    <Bar dataKey="relevanceScore" radius={[0, 4, 4, 0]} barSize={20}>
+                    <Bar dataKey="selectionScore" radius={[0, 4, 4, 0]} barSize={20}>
                       {chartData.map((entry) => (
                         <Cell
                           key={entry.method}
@@ -476,79 +714,95 @@ export function RelevanceEvaluationSection({
             </div>
           )}
 
-          {/* Updated Comparison Matrix Table */}
+          {/* Eight-Method Comparison Matrix Table */}
           <div className="space-y-2">
             <h3 className="text-sm font-semibold text-[#202A33]">
-              Eight-Method Evaluation Matrix
+              Eight-Method Comparison Matrix ({displayPdfName})
             </h3>
             <div className="overflow-x-auto rounded-lg border border-[#DEDCD5]">
               <table className="min-w-full divide-y divide-[#DEDCD5] text-left text-xs">
                 <thead className="bg-[#F8F7F4] text-[11px] font-semibold uppercase tracking-wide text-[#6D747A]">
                   <tr>
-                    <th className="px-4 py-3">Chunking Method</th>
-                    <th className="px-4 py-3 text-right">Chunks</th>
-                    <th className="px-4 py-3 text-right">Avg Chunk Size</th>
-                    <th className="px-4 py-3 text-right">Context Relevance (%)</th>
-                    <th className="px-4 py-3 text-right">Structural Quality</th>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3 text-right">Details</th>
+                    <th className="px-3 py-3">Rank</th>
+                    <th className="px-3 py-3">Chunking Method</th>
+                    <th className="px-3 py-3 text-right">Chunks</th>
+                    <th className="px-3 py-3 text-right">Avg Size</th>
+                    <th className="px-3 py-3 text-right">Context Relevance</th>
+                    <th className="px-3 py-3 text-right">Structural Score</th>
+                    <th className="px-3 py-3 text-right">PDF Selection Score</th>
+                    <th className="px-3 py-3">Status</th>
+                    <th className="px-3 py-3 text-right">Breakdown</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#DEDCD5] bg-white">
-                  {sortedMethods.map((method) => {
-                    const isBest = method.method_name === data.best_method_by_relevance
+                  {sortedMethods.map((method, idx) => {
+                    const isBest =
+                      isComparisonComplete && method.method_name === activeWinnerMethod
                     const isExpanded = selectedMethodDetail?.method_name === method.method_name
 
                     return (
                       <tr
                         key={method.method_name}
                         className={`transition hover:bg-[#F8F7F4]/80 ${
-                          isBest ? 'bg-[#EF8557]/[0.06]' : ''
+                          isExpanded
+                            ? 'bg-[#226192]/[0.06]'
+                            : isBest
+                              ? 'bg-[#EF8557]/[0.06]'
+                              : ''
                         }`}
                       >
-                        <td className="px-4 py-3 font-medium text-[#202A33]">
-                          <div className="flex flex-wrap items-center gap-2">
+                        <td className="px-3 py-3 font-semibold text-[#6D747A]">
+                          #{method.selection_rank ?? idx + 1}
+                        </td>
+                        <td className="px-3 py-3 font-medium text-[#202A33]">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <span>{method.method_label}</span>
                             {isBest && (
                               <span className="inline-flex items-center gap-1 rounded-full bg-[#EF8557] px-2 py-0.5 text-[10px] font-semibold text-white">
                                 <Award className="h-3 w-3" />
-                                Highest Relevance
+                                Selected Best
                               </span>
                             )}
                           </div>
                         </td>
-                        <td className="px-4 py-3 text-right tabular-nums text-[#202A33]">
+                        <td className="px-3 py-3 text-right tabular-nums text-[#202A33]">
                           {method.total_chunks}
                         </td>
-                        <td className="px-4 py-3 text-right tabular-nums text-[#6D747A]">
+                        <td className="px-3 py-3 text-right tabular-nums text-[#6D747A]">
                           {Math.round(method.average_chunk_size)} chars
                         </td>
-                        <td className="px-4 py-3 text-right">
+                        <td className="px-3 py-3 text-right tabular-nums">
                           {method.context_relevance_score_pct !== null ? (
-                            <div className="inline-flex flex-col items-end">
-                              <span
-                                className={`font-semibold tabular-nums ${
-                                  isBest ? 'text-[#9c3e18]' : 'text-[#226192]'
-                                }`}
-                              >
-                                {method.context_relevance_score_pct.toFixed(1)}%
-                              </span>
-                              <span className="text-[10px] text-[#6D747A]">
-                                {method.sum_ratings ?? 0}/{method.max_possible_ratings} pts
-                              </span>
-                            </div>
+                            <span className="font-semibold text-[#226192]">
+                              {method.context_relevance_score_pct.toFixed(1)}/100
+                            </span>
                           ) : (
-                            <span className="font-medium text-rose-700">Failed</span>
+                            <span className="font-medium text-[#9c3e18]">
+                              {method.status === 'partial' ? 'Withheld' : 'Failed'}
+                            </span>
                           )}
                         </td>
-                        <td className="px-4 py-3 text-right tabular-nums text-[#202A33]">
+                        <td className="px-3 py-3 text-right tabular-nums text-[#202A33]">
                           {method.overall_quality_score.toFixed(1)}/100
                         </td>
-                        <td className="px-4 py-3">
+                        <td className="px-3 py-3 text-right tabular-nums">
+                          {method.weighted_selection_score != null ? (
+                            <span
+                              className={`font-bold ${
+                                isBest ? 'text-[#9c3e18]' : 'text-[#202A33]'
+                              }`}
+                            >
+                              {method.weighted_selection_score.toFixed(1)}/100
+                            </span>
+                          ) : (
+                            <span className="text-[#6D747A]">—</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-3">
                           {method.status === 'evaluated' && (
                             <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800">
                               <CheckCircle2 className="h-3 w-3" />
-                              Evaluated
+                              {method.valid_questions_count}/{method.total_questions_count}
                             </span>
                           )}
                           {method.status === 'partial' && (
@@ -560,33 +814,34 @@ export function RelevanceEvaluationSection({
                           {method.status === 'failed' && (
                             <span className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-medium text-rose-800">
                               <AlertCircle className="h-3 w-3" />
-                              Failed
+                              0/{method.total_questions_count}
                             </span>
                           )}
                         </td>
-                        <td className="px-4 py-3 text-right">
-                          <div className="inline-flex items-center gap-2">
+                        <td className="px-3 py-3 text-right">
+                          <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() =>
-                                setExpandedMethod((curr) =>
-                                  curr === method.method_name ? null : method.method_name,
-                                )
-                              }
-                              className="inline-flex items-center gap-1 rounded border border-[#DEDCD5] bg-white px-2.5 py-1 text-[11px] font-medium text-[#202A33] hover:border-[#226192]"
+                              aria-expanded={isExpanded}
+                              onClick={() => handleToggleMethodDetails(method.method_name)}
+                              className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-medium transition ${
+                                isExpanded
+                                  ? 'border-[#226192] bg-[#226192] text-white'
+                                  : 'border-[#DEDCD5] bg-white text-[#202A33] hover:border-[#226192]'
+                              }`}
                             >
                               {isExpanded ? (
                                 <ChevronDown className="h-3 w-3" />
                               ) : (
                                 <ChevronRight className="h-3 w-3" />
                               )}
-                              Questions
+                              {isExpanded ? 'Hide' : 'Details'}
                             </button>
                             {onSelectInspectMethod && (
                               <button
                                 type="button"
                                 onClick={() => onSelectInspectMethod(method.method_name)}
-                                className="rounded border border-[#DEDCD5] bg-[#F8F7F4] px-2.5 py-1 text-[11px] font-medium text-[#226192] hover:border-[#226192]"
+                                className="whitespace-nowrap rounded border border-[#DEDCD5] bg-[#F8F7F4] px-2.5 py-1 text-[11px] font-medium text-[#226192] hover:border-[#226192]"
                               >
                                 Inspect Chunks
                               </button>
@@ -601,24 +856,59 @@ export function RelevanceEvaluationSection({
             </div>
           </div>
 
-          {/* Per-Question and Per-Chunk Breakdown */}
+          {/* Per-Question, Top-3 Chunk & 7 Structural Metrics Breakdown */}
           {selectedMethodDetail && (
-            <div className="space-y-4 rounded-lg border border-[#DEDCD5] bg-[#F8F7F4] p-5">
+            <div
+              ref={detailPanelRef}
+              className="space-y-4 rounded-lg border border-[#226192]/40 bg-[#F8F7F4] p-5"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#DEDCD5] pb-3">
                 <div>
                   <p className="text-[11px] font-semibold uppercase tracking-wide text-[#226192]">
-                    Question-Level Breakdown
+                    Question-Level & Seven Structural Criteria Snapshot
                   </p>
                   <h3 className="font-display text-lg font-semibold text-[#202A33]">
                     {selectedMethodDetail.method_label}
                   </h3>
                 </div>
-                <div className="text-xs font-semibold text-[#202A33]">
-                  {selectedMethodDetail.context_relevance_score_pct !== null
-                    ? `Relevance: ${selectedMethodDetail.context_relevance_score_pct.toFixed(1)}% (${selectedMethodDetail.sum_ratings ?? 0}/${selectedMethodDetail.max_possible_ratings})`
-                    : 'Relevance evaluation failed'}
+                <div className="flex items-center gap-3">
+                  <div className="text-xs font-semibold text-[#202A33]">
+                    {selectedMethodDetail.weighted_selection_score != null
+                      ? `PDF Selection Score: ${selectedMethodDetail.weighted_selection_score.toFixed(1)}/100 (Rel ${selectedMethodDetail.context_relevance_score_pct?.toFixed(1)} · Str ${selectedMethodDetail.overall_quality_score.toFixed(1)})`
+                      : `Completed ${selectedMethodDetail.valid_questions_count}/${selectedMethodDetail.total_questions_count} questions`}
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Close breakdown details"
+                    onClick={() => setExpandedMethod(null)}
+                    className="inline-flex items-center gap-1 rounded border border-[#DEDCD5] bg-white px-2 py-1 text-[11px] font-medium text-[#6D747A] hover:border-[#226192] hover:text-[#202A33]"
+                  >
+                    <X className="h-3 w-3" />
+                    Close
+                  </button>
                 </div>
               </div>
+
+              {selectedMethodDetail.structural_criterion_scores &&
+                Object.keys(selectedMethodDetail.structural_criterion_scores).length > 0 && (
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+                    {Object.entries(selectedMethodDetail.structural_criterion_scores).map(
+                      ([key, crit]) => (
+                        <div
+                          key={key}
+                          className="rounded border border-[#DEDCD5] bg-white px-2.5 py-2 text-[11px]"
+                        >
+                          <p className="truncate font-medium text-[#6D747A]" title={crit.label}>
+                            {crit.label}
+                          </p>
+                          <p className="mt-0.5 font-semibold text-[#202A33]">
+                            {crit.score !== null ? `${crit.score.toFixed(1)}/100` : 'N/A'}
+                          </p>
+                        </div>
+                      ),
+                    )}
+                  </div>
+                )}
 
               {selectedMethodDetail.error_message && (
                 <div className="rounded border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
@@ -626,7 +916,7 @@ export function RelevanceEvaluationSection({
                 </div>
               )}
 
-              <div className="space-y-3">
+              <div className="max-h-[540px] space-y-3 overflow-y-auto pr-1">
                 {selectedMethodDetail.question_results.map((qr, qIdx) => (
                   <div
                     key={`${selectedMethodDetail.method_name}-q-${qIdx}`}
@@ -646,7 +936,7 @@ export function RelevanceEvaluationSection({
                         }`}
                       >
                         {qr.status === 'evaluated' && qr.relevance_score_pct !== null
-                          ? `${qr.relevance_score_pct.toFixed(1)}% (${qr.sum_ratings}/${qr.max_possible_ratings})`
+                          ? `Relevance ${qr.relevance_score_pct.toFixed(1)}/100`
                           : qr.status === 'no_chunks'
                             ? 'No chunks retrieved'
                             : 'Failed'}
@@ -659,29 +949,39 @@ export function RelevanceEvaluationSection({
 
                     {qr.chunk_ratings.length > 0 && (
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                        {qr.chunk_ratings.map((cr) => (
-                          <div
-                            key={`${cr.chunk_id}-${cr.rank}`}
-                            className="rounded border border-[#DEDCD5] bg-[#F8F7F4] p-2.5 text-[11px]"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-semibold text-[#202A33]">
-                                Rank #{cr.rank} · Page {cr.page}
-                              </span>
-                              <span
-                                className={`rounded border px-1.5 py-0.5 font-semibold ${ratingBadgeClass(cr.relevance_rating)}`}
-                              >
-                                {cr.relevance_rating !== null ? `${cr.relevance_rating}/5` : 'N/A'}
-                              </span>
+                        {qr.chunk_ratings.map((cr) => {
+                          const displayScore =
+                            cr.chunk_relevance_score ??
+                            (cr.relevance_rating !== null ? cr.relevance_rating * 20 : null)
+                          return (
+                            <div
+                              key={`${cr.chunk_id}-${cr.rank}`}
+                              className="rounded border border-[#DEDCD5] bg-[#F8F7F4] p-2.5 text-[11px]"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-semibold text-[#202A33]">
+                                  Rank #{cr.rank} · Page {cr.page}
+                                </span>
+                                <span
+                                  className={`rounded border px-1.5 py-0.5 font-semibold ${scoreBadgeClass(displayScore)}`}
+                                >
+                                  {displayScore !== null ? `Est. ${displayScore.toFixed(1)}` : 'N/A'}
+                                </span>
+                              </div>
+                              <p className="mt-1 text-[10px] font-medium text-[#226192]">
+                                Raw cosine similarity: {cr.similarity_score.toFixed(3)}
+                              </p>
+                              {cr.chunk_preview && (
+                                <p className="mt-1 line-clamp-2 text-[10px] italic text-[#6D747A]">
+                                  “{cr.chunk_preview}”
+                                </p>
+                              )}
+                              {cr.rationale && (
+                                <p className="mt-1 leading-relaxed text-[#202A33]">{cr.rationale}</p>
+                              )}
                             </div>
-                            <p className="mt-1 text-[10px] text-[#6D747A]">
-                              Vector similarity: {(cr.similarity_score * 100).toFixed(1)}%
-                            </p>
-                            {cr.rationale && (
-                              <p className="mt-1 leading-relaxed text-[#202A33]">{cr.rationale}</p>
-                            )}
-                          </div>
-                        ))}
+                          )
+                        })}
                       </div>
                     )}
                   </div>

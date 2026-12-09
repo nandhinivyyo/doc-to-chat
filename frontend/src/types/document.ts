@@ -407,6 +407,12 @@ export interface ChunkingSelectionStatusResponse {
   selected_method_label: string | null
   selection_type: 'recommended' | 'manual' | null
   quality_score: number | null
+  weighted_selection_score?: number | null
+  relevance_score?: number | null
+  structural_score?: number | null
+  relevance_weight?: number
+  structural_weight?: number
+  selection_basis?: string | null
   selection_status: 'unselected' | 'active' | 'stale' | 'insufficient_evidence_fallback'
   selected_at: string | null
   evaluation_fingerprint: string | null
@@ -434,6 +440,11 @@ export interface ChunkRelevanceRating {
   similarity_score: number
   relevance_rating: number | null
   rationale: string | null
+  chunk_preview?: string | null
+  chunk_relevance_score?: number | null
+  cosine_component?: number | null
+  coverage_component?: number | null
+  contrast_component?: number | null
 }
 
 export interface QuestionRelevanceResult {
@@ -454,11 +465,14 @@ export interface MethodRelevanceResult {
   total_chunks: number
   average_chunk_size: number
   overall_quality_score: number
+  structural_criterion_scores?: Record<string, CriterionScore>
   sum_ratings: number | null
   max_possible_ratings: number
   valid_questions_count: number
   total_questions_count: number
   context_relevance_score_pct: number | null
+  weighted_selection_score?: number | null
+  selection_rank?: number | null
   status: 'evaluated' | 'partial' | 'failed'
   error_message: string | null
   question_results: QuestionRelevanceResult[]
@@ -468,6 +482,10 @@ export interface RelevanceEvaluationRequest {
   questions?: string[] | null
   top_k?: number
   refresh?: boolean
+  retry_failed_only?: boolean
+  evaluation_mode?: 'fast_local' | 'gemini_llm'
+  relevance_weight?: number | null
+  structural_weight?: number | null
 }
 
 export interface DocumentRelevanceEvaluationResponse {
@@ -476,12 +494,31 @@ export interface DocumentRelevanceEvaluationResponse {
   evaluated_at: string | null
   top_k: number
   questions: string[]
+  evaluation_mode?: 'fast_local' | 'gemini_llm'
+  evaluation_duration_ms?: number | null
+  relevance_weight?: number
+  structural_weight?: number
   overall_average_relevance_pct: number | null
   best_method_by_relevance: ChunkMethodName | null
   best_method_label: string | null
   best_relevance_score_pct: number | null
+  best_method_by_selection?: ChunkMethodName | null
+  best_selection_method_label?: string | null
+  best_selection_score?: number | null
+  scoring_methodology_note?: string | null
   status: 'completed' | 'partial' | 'failed' | 'not_evaluated'
   warning: string | null
+  cache_source: 'cached' | 'newly_evaluated' | 'none'
+  is_stale: boolean
+  stale_reason: string | null
+  evaluation_fingerprint: string | null
+  document_content_hash: string | null
+  chunking_config_hash: string | null
+  embedding_model: string | null
+  methodology_version: string
+  question_set_version: string
+  completed_questions_count: number
+  total_method_questions_count: number
   methods: MethodRelevanceResult[]
 }
 

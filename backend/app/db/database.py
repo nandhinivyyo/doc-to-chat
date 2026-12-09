@@ -82,7 +82,11 @@ CREATE TABLE IF NOT EXISTS relevance_evaluations (
     top_k INTEGER NOT NULL,
     questions_count INTEGER NOT NULL,
     status TEXT NOT NULL,
-    evaluated_at TEXT NOT NULL
+    evaluated_at TEXT NOT NULL,
+    evaluation_fingerprint TEXT,
+    best_method_by_selection TEXT,
+    best_selection_score REAL,
+    payload_json TEXT
 );
 """
 
@@ -114,6 +118,26 @@ def init_db(db_path: Path) -> None:
 
 def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(_SCHEMA_SQL)
+    existing_cols = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(relevance_evaluations)").fetchall()
+    }
+    if "evaluation_fingerprint" not in existing_cols:
+        conn.execute(
+            "ALTER TABLE relevance_evaluations ADD COLUMN evaluation_fingerprint TEXT"
+        )
+    if "best_method_by_selection" not in existing_cols:
+        conn.execute(
+            "ALTER TABLE relevance_evaluations ADD COLUMN best_method_by_selection TEXT"
+        )
+    if "best_selection_score" not in existing_cols:
+        conn.execute(
+            "ALTER TABLE relevance_evaluations ADD COLUMN best_selection_score REAL"
+        )
+    if "payload_json" not in existing_cols:
+        conn.execute(
+            "ALTER TABLE relevance_evaluations ADD COLUMN payload_json TEXT"
+        )
 
 
 def upsert_document(db_path: Path, summary: DocumentSummary) -> None:
@@ -315,7 +339,7 @@ def upsert_relevance_evaluation(
     db_path: Path,
     evaluation: DocumentRelevanceEvaluationResponse,
 ) -> None:
-    """Persist the context relevance evaluation summary for a document."""
+    """Persist the complete context relevance evaluation record and summary in SQLite."""
     with get_connection(db_path) as conn:
         _ensure_schema(conn)
         parent = conn.execute(
@@ -329,12 +353,14 @@ def upsert_relevance_evaluation(
             if evaluation.evaluated_at is not None
             else datetime.now(timezone.utc).isoformat()
         )
+        payload_json = evaluation.model_dump_json()
         conn.execute(
             """
             INSERT INTO relevance_evaluations (
                 document_id, best_method_by_relevance, best_relevance_score_pct,
-                overall_average_relevance_pct, top_k, questions_count, status, evaluated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                overall_average_relevance_pct, top_k, questions_count, status, evaluated_at,
+                evaluation_fingerprint, best_method_by_selection, best_selection_score, payload_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(document_id) DO UPDATE SET
                 best_method_by_relevance = excluded.best_method_by_relevance,
                 best_relevance_score_pct = excluded.best_relevance_score_pct,
@@ -342,7 +368,11 @@ def upsert_relevance_evaluation(
                 top_k = excluded.top_k,
                 questions_count = excluded.questions_count,
                 status = excluded.status,
-                evaluated_at = excluded.evaluated_at
+                evaluated_at = excluded.evaluated_at,
+                evaluation_fingerprint = excluded.evaluation_fingerprint,
+                best_method_by_selection = excluded.best_method_by_selection,
+                best_selection_score = excluded.best_selection_score,
+                payload_json = excluded.payload_json
             """,
             (
                 evaluation.document_id,
@@ -353,8 +383,34 @@ def upsert_relevance_evaluation(
                 len(evaluation.questions),
                 evaluation.status,
                 evaluated_iso,
+                evaluation.evaluation_fingerprint,
+                evaluation.best_method_by_selection,
+                evaluation.best_selection_score,
+                payload_json,
             ),
         )
+
+
+def get_relevance_evaluation_from_db(
+    db_path: Path,
+    document_id: str,
+) -> Optional[DocumentRelevanceEvaluationResponse]:
+    """Load full persisted DocumentRelevanceEvaluationResponse from SQLite if present."""
+    if not db_path.is_file():
+        return None
+    with get_connection(db_path) as conn:
+        _ensure_schema(conn)
+        row = conn.execute(
+            "SELECT payload_json FROM relevance_evaluations WHERE document_id = ?",
+            (document_id,),
+        ).fetchone()
+    if not row or not row["payload_json"]:
+        return None
+    try:
+        return DocumentRelevanceEvaluationResponse.model_validate_json(row["payload_json"])
+    except Exception as exc:
+        logger.warning("Failed to parse saved relevance payload in SQLite for '%s': %s", document_id, exc)
+        return None
 
 
 def record_chat_message(

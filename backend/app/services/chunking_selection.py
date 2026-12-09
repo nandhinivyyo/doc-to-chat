@@ -270,6 +270,12 @@ def select_chunking_method(
     document_id: str,
     request: ChunkingSelectionRequest,
     settings: Settings,
+    weighted_selection_score: Optional[float] = None,
+    relevance_score: Optional[float] = None,
+    structural_score: Optional[float] = None,
+    relevance_weight: Optional[float] = None,
+    structural_weight: Optional[float] = None,
+    selection_basis: Optional[str] = None,
 ) -> ChunkingSelectionResponse:
     """Select the recommended or manual chunking method and build/reuse the active text FAISS index."""
     evaluation = evaluate_document_chunking(document_id=document_id, settings=settings)
@@ -278,6 +284,7 @@ def select_chunking_method(
 
     sel_status = "active"
     quality_score: Optional[float] = None
+    override_method: Optional[str] = None
 
     if request.selection_type == "recommended":
         rec = evaluation.recommendation
@@ -291,9 +298,20 @@ def select_chunking_method(
             chosen_method = SAFE_FALLBACK_METHOD
             sel_status = "insufficient_evidence_fallback"
             quality_score = None
+        elif request.method and request.method in ALL_CHUNKING_METHODS:
+            # Allow weighted evaluator to supply the PDF-wise weighted winner while recording selection_type='recommended'
+            chosen_method = request.method
+            matched_eval = next(
+                (m for m in evaluation.methods if m.method_name == chosen_method),
+                None,
+            )
+            quality_score = weighted_selection_score or (
+                matched_eval.overall_quality_score if matched_eval else rec.recommended_score
+            )
+            override_method = chosen_method
         else:
             chosen_method = rec.recommended_method
-            quality_score = rec.recommended_score
+            quality_score = weighted_selection_score or rec.recommended_score
     else:
         if not request.method or request.method not in ALL_CHUNKING_METHODS:
             allowed = ", ".join(ALL_CHUNKING_METHODS)
@@ -318,6 +336,21 @@ def select_chunking_method(
         settings=settings,
     )
 
+    rel_w = relevance_weight if relevance_weight is not None else settings.selection_relevance_weight
+    str_w = structural_weight if structural_weight is not None else settings.selection_structural_weight
+    if selection_basis is None:
+        selection_basis = (
+            f"Weighted Score ({int(round(rel_w * 100))}% Context Relevance + {int(round(str_w * 100))}% Structural Quality)"
+            if weighted_selection_score is not None
+            else ("Manual selection" if request.selection_type == "manual" else "Structural evaluation recommendation")
+        )
+
+    matched_struct = next(
+        (m.overall_quality_score for m in evaluation.methods if m.method_name == chosen_method),
+        None,
+    )
+    eff_structural = structural_score if structural_score is not None else matched_struct
+
     now = datetime.now(timezone.utc)
     record = ChunkingSelectionRecord(
         document_id=document_id,
@@ -325,6 +358,12 @@ def select_chunking_method(
         selected_method_label=method_label,
         selection_type=request.selection_type,
         quality_score=quality_score,
+        weighted_selection_score=weighted_selection_score,
+        relevance_score=relevance_score,
+        structural_score=eff_structural,
+        relevance_weight=rel_w,
+        structural_weight=str_w,
+        selection_basis=selection_basis if not override_method or weighted_selection_score is not None else selection_basis,
         selection_status=sel_status,  # type: ignore[arg-type]
         selected_at=now,
         evaluation_fingerprint=evaluation.chunks_fingerprint,
@@ -348,7 +387,7 @@ def select_chunking_method(
         if embedding_action == "rebuilt"
         else f"reused existing up-to-date active text FAISS index ({vec_count} vectors)"
     )
-    status_msg = f"Active chunking method set to {method_label} ({request.selection_type}); {action_text}."
+    status_msg = f"Active chunking method set to {method_label} ({selection_basis}); {action_text}."
     if sel_status == "insufficient_evidence_fallback":
         status_msg = (
             f"Evaluation had insufficient evidence; applied documented safe fallback '{method_label}' "
@@ -371,12 +410,55 @@ def select_chunking_method(
 def auto_select_best_chunking_method(
     document_id: str,
     settings: Settings,
+    refresh: bool = False,
 ) -> ChunkingSelectionResponse:
-    """Evaluate all 8 chunking methods, automatically select the winner, and build active FAISS index."""
+    """Evaluate all 8 chunking methods (45% relevance + 55% structural), select winner, and build active FAISS index."""
+    structural_eval = evaluate_document_chunking(document_id=document_id, settings=settings)
+    if (
+        structural_eval.recommendation.status == "insufficient_evidence"
+        or not structural_eval.recommendation.recommended_method
+    ):
+        return select_chunking_method(
+            document_id=document_id,
+            request=ChunkingSelectionRequest(selection_type="recommended", allow_fallback=True),
+            settings=settings,
+        )
+
+    from app.schemas.evaluation import RelevanceEvaluationRequest
+    from app.services.relevance_evaluator import evaluate_chunking_relevance
+
+    rel_eval = evaluate_chunking_relevance(
+        document_id=document_id,
+        settings=settings,
+        request=RelevanceEvaluationRequest(
+            top_k=settings.relevance_eval_top_k,
+            refresh=refresh,
+            evaluation_mode="fast_local",
+        ),
+    )
+
+    winner_method = rel_eval.best_method_by_selection or structural_eval.recommendation.recommended_method
+    winner_row = next(
+        (m for m in rel_eval.methods if m.method_name == winner_method),
+        None,
+    )
+    rel_pct = round(rel_eval.relevance_weight * 100)
+    str_pct = round(rel_eval.structural_weight * 100)
+
     return select_chunking_method(
         document_id=document_id,
-        request=ChunkingSelectionRequest(selection_type="recommended", allow_fallback=True),
+        request=ChunkingSelectionRequest(
+            selection_type="recommended",
+            method=winner_method,
+            allow_fallback=True,
+        ),
         settings=settings,
+        weighted_selection_score=winner_row.weighted_selection_score if winner_row else None,
+        relevance_score=winner_row.context_relevance_score_pct if winner_row else None,
+        structural_score=winner_row.overall_quality_score if winner_row else structural_eval.recommendation.recommended_score,
+        relevance_weight=rel_eval.relevance_weight,
+        structural_weight=rel_eval.structural_weight,
+        selection_basis=f"PDF Chunking Selection Score ({rel_pct}% Context Relevance + {str_pct}% Structural Quality)",
     )
 
 
@@ -461,6 +543,12 @@ def get_chunking_selection_status(
         selected_method_label=record.selected_method_label,
         selection_type=record.selection_type,
         quality_score=record.quality_score,
+        weighted_selection_score=record.weighted_selection_score,
+        relevance_score=record.relevance_score,
+        structural_score=record.structural_score,
+        relevance_weight=record.relevance_weight,
+        structural_weight=record.structural_weight,
+        selection_basis=record.selection_basis,
         selection_status=sel_status,  # type: ignore[arg-type]
         selected_at=record.selected_at,
         evaluation_fingerprint=record.evaluation_fingerprint,

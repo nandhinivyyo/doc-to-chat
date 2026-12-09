@@ -31,6 +31,11 @@ class Settings(BaseSettings):
     embedding_model_name: str = "sentence-transformers/all-MiniLM-L6-v2"
     embedding_batch_size: int = 32
 
+    selection_relevance_weight: float = 0.45
+    selection_structural_weight: float = 0.55
+    relevance_eval_questions_count: int = 5
+    relevance_eval_top_k: int = 3
+
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
     gemini_fallback_models: str = "gemini-3.7-flash,gemini-3.5-flash,gemini-3.8-flash,gemini-3.6-flash"
