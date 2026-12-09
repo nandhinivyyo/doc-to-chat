@@ -2,6 +2,7 @@ import logging
 from typing import Dict, List, Optional, Tuple
 
 from app.core.config import Settings
+from app.db.database import record_chat_message
 from app.extraction.storage import list_document_summaries
 from app.schemas.rag import (
     RagChatRequest,
@@ -258,7 +259,7 @@ def _answer_across_multiple_documents(
         timeout_seconds=settings.gemini_timeout_seconds,
         fallback_models=settings.gemini_fallback_model_list,
     )
-    return RagChatResponse(
+    resp = RagChatResponse(
         query=request.query,
         answer=answer,
         sources=sources,
@@ -267,6 +268,19 @@ def _answer_across_multiple_documents(
         retrieved_chunks=len(top_text),
         model=settings.gemini_model,
     )
+    try:
+        record_chat_message(
+            db_path=settings.sqlite_db_file,
+            document_scope="__all__",
+            query=request.query,
+            answer=answer,
+            active_method="cross_document",
+            retrieved_chunks=len(top_text),
+            model_name=settings.gemini_model,
+        )
+    except Exception as exc:
+        logger.warning("SQLite chat history write skipped: %s", exc)
+    return resp
 
 
 def answer_document_question(
@@ -474,7 +488,7 @@ def answer_document_question(
         settings.gemini_model,
     )
 
-    return RagChatResponse(
+    resp = RagChatResponse(
         query=request.query,
         answer=answer,
         sources=sources,
@@ -484,3 +498,16 @@ def answer_document_question(
         active_chunking_method=search_response.active_chunking_method or active_method,
         selection_type=search_response.selection_type or active_sel_type,
     )
+    try:
+        record_chat_message(
+            db_path=settings.sqlite_db_file,
+            document_scope=document_id,
+            query=request.query,
+            answer=answer,
+            active_method=resp.active_chunking_method,
+            retrieved_chunks=len(non_empty_results),
+            model_name=settings.gemini_model,
+        )
+    except Exception as exc:
+        logger.warning("SQLite chat history write skipped: %s", exc)
+    return resp

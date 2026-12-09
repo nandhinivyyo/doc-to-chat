@@ -1,0 +1,31 @@
+from app.db.database import (
+    find_document_by_sha256,
+    get_connection,
+    get_database_status,
+    get_document_from_db,
+    init_db,
+    list_documents_from_db,
+    list_recent_chat_messages,
+    record_chat_message,
+    sync_existing_data_to_db,
+    upsert_chunking_evaluation,
+    upsert_chunking_selection,
+    upsert_classification_stats,
+    upsert_document,
+)
+
+__all__ = [
+    "find_document_by_sha256",
+    "get_connection",
+    "get_database_status",
+    "get_document_from_db",
+    "init_db",
+    "list_documents_from_db",
+    "list_recent_chat_messages",
+    "record_chat_message",
+    "sync_existing_data_to_db",
+    "upsert_chunking_evaluation",
+    "upsert_chunking_selection",
+    "upsert_classification_stats",
+    "upsert_document",
+]

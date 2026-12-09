@@ -266,6 +266,8 @@ def search_document(
     for store_name in target_stores:
         store_dir = doc_vector_dir / store_name
         index, metadata_items = load_faiss_index_and_metadata(store_dir)
+        if int(index.ntotal) <= 0:
+            continue
         per_store_k = int(index.ntotal) if overview_mode else request.top_k
         store_matches = search_single_index(
             index=index,

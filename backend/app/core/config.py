@@ -1,6 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     extracted_data_dir: str = "../extracted_data"
     chunk_outputs_dir: str = "../chunk_outputs"
     vector_store_dir: str = "../vector_store"
+    sqlite_db_path: Optional[str] = None
 
     embedding_model_name: str = "sentence-transformers/all-MiniLM-L6-v2"
     embedding_batch_size: int = 32
@@ -75,6 +76,13 @@ class Settings(BaseSettings):
     def vector_store_path(self) -> Path:
         path = Path(self.vector_store_dir)
         return path if path.is_absolute() else (BACKEND_DIR / path).resolve()
+
+    @property
+    def sqlite_db_file(self) -> Path:
+        if self.sqlite_db_path and self.sqlite_db_path.strip():
+            path = Path(self.sqlite_db_path.strip())
+            return path if path.is_absolute() else (BACKEND_DIR / path).resolve()
+        return self.extracted_storage_path / "document_assistant.db"
 
 
 @lru_cache

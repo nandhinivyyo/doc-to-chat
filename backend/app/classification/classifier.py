@@ -153,10 +153,16 @@ def classify_document(
 
     output_path = save_classified_document(extracted_root, result)
 
+    from app.db.database import upsert_classification_stats, upsert_document
     from app.services.document_outline import generate_document_outline, save_document_outline
 
     outline = generate_document_outline(result)
     save_document_outline(extracted_root, outline)
+    try:
+        upsert_document(settings.sqlite_db_file, summary)
+        upsert_classification_stats(settings.sqlite_db_file, result)
+    except Exception as exc:
+        logger.warning("SQLite classification sync skipped for '%s': %s", document_id, exc)
     logger.info(
         "Phase 3 classification completed for '%s': text=%d (clean=%d, boilerplate=%d, table_dupes_removed=%d), tables=%d (refined=%d), images=%d (content=%d, decorative=%d) -> %s",
         summary.document,

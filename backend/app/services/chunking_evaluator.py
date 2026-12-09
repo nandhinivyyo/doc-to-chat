@@ -900,6 +900,12 @@ def evaluate_document_chunking(
 
     doc_chunk_dir.mkdir(parents=True, exist_ok=True)
     eval_file.write_text(response.model_dump_json(indent=2), encoding="utf-8")
+    try:
+        from app.db.database import upsert_chunking_evaluation
+
+        upsert_chunking_evaluation(settings.sqlite_db_file, response)
+    except Exception as exc:
+        logger.warning("SQLite evaluation sync skipped for '%s': %s", document_id, exc)
     logger.info(
         "Phase D chunking evaluation completed for '%s': recommended='%s' (score=%s)",
         document_id,

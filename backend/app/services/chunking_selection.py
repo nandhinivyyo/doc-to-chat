@@ -336,6 +336,12 @@ def select_chunking_method(
         backup_available=backup_ok,
     )
     _save_selection_record(settings.chunk_outputs_path, record)
+    try:
+        from app.db.database import upsert_chunking_selection
+
+        upsert_chunking_selection(settings.sqlite_db_file, record)
+    except Exception as exc:
+        logger.warning("SQLite selection sync skipped for '%s': %s", document_id, exc)
 
     action_text = (
         f"rebuilt active text FAISS index ({vec_count} vectors)"

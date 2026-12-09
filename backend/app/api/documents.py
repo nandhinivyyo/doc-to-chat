@@ -11,6 +11,12 @@ from app.chunking.pipeline import chunk_document
 from app.classification.classifier import classify_document
 from app.classification.storage import load_classified_document
 from app.core.config import Settings, get_settings
+from app.db.database import (
+    find_document_by_sha256,
+    list_documents_from_db,
+    sync_existing_data_to_db,
+    upsert_document,
+)
 from app.extraction.pdf_extractor import PDFExtractionError, extract_pdf_document
 from app.extraction.storage import (
     get_document_image_dir,
@@ -48,13 +54,32 @@ def _sanitize_filename(filename: str) -> str:
 
 @router.get("", response_model=DocumentListResponse)
 def get_documents(settings: Settings = Depends(get_settings)) -> DocumentListResponse:
-    """List all processed PDF documents."""
-    summaries = list_document_summaries(settings.extracted_storage_path)
-    return DocumentListResponse(documents=summaries)
+    """List all processed PDF documents backed by SQLite and filesystem metadata."""
+    fs_summaries = list_document_summaries(settings.extracted_storage_path)
+    try:
+        db_summaries = list_documents_from_db(settings.sqlite_db_file)
+        if len(db_summaries) < len(fs_summaries):
+            sync_existing_data_to_db(
+                settings.extracted_storage_path,
+                settings.chunk_outputs_path,
+                settings.sqlite_db_file,
+            )
+            db_summaries = list_documents_from_db(settings.sqlite_db_file)
+        if db_summaries:
+            return DocumentListResponse(documents=db_summaries)
+    except Exception as exc:
+        logger.warning("SQLite read fallback to filesystem metadata: %s", exc)
+    return DocumentListResponse(documents=fs_summaries)
 
 
 def _find_duplicate_document(file_sha256: str, settings: Settings):
     """Return an already-processed DocumentSummary if the exact PDF bytes were uploaded before."""
+    try:
+        existing_in_db = find_document_by_sha256(settings.sqlite_db_file, file_sha256)
+        if existing_in_db is not None and (settings.extracted_storage_path / "metadata" / f"{existing_in_db.document_id}.json").is_file():
+            return existing_in_db
+    except Exception:
+        pass
     for summary in list_document_summaries(settings.extracted_storage_path):
         if summary.file_sha256 == file_sha256:
             return summary
@@ -141,6 +166,11 @@ async def upload_document(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
         ) from exc
+
+    try:
+        upsert_document(settings.sqlite_db_file, result.summary)
+    except Exception as exc:
+        logger.warning("SQLite upsert skipped after extraction for '%s': %s", document_id, exc)
 
     try:
         classify_document(
