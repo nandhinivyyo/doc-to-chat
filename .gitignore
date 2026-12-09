@@ -32,6 +32,9 @@ extracted_data/
 chunk_outputs/
 vector_store/
 evaluation_results/
+*.db-wal
+*.db-shm
+dataset_seed_bundle.tar.gz
 
 # Logs & OS
 *.log

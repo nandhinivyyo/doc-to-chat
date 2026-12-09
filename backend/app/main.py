@@ -12,6 +12,7 @@ from app.api.search import router as search_router
 from app.core.config import Settings, get_settings
 from app.core.logging_config import setup_logging
 from app.db.database import get_database_status, sync_existing_data_to_db
+from app.services.bootstrap_restore import restore_seed_bundle_if_empty
 
 settings = get_settings()
 setup_logging(settings.log_level)
@@ -22,6 +23,12 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     settings.pdf_storage_path.mkdir(parents=True, exist_ok=True)
     settings.extracted_storage_path.mkdir(parents=True, exist_ok=True)
+    try:
+        bootstrap_info = restore_seed_bundle_if_empty(settings)
+        if bootstrap_info.get("restored_files"):
+            logger.info("Seed dataset bootstrap: %s", bootstrap_info)
+    except Exception as exc:
+        logger.warning("Seed dataset bootstrap skipped: %s", exc)
     try:
         synced = sync_existing_data_to_db(
             extracted_root=settings.extracted_storage_path,
@@ -46,6 +53,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
+    allow_origin_regex=settings.cors_origin_regex,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

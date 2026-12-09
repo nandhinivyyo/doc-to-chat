@@ -18,12 +18,15 @@ class Settings(BaseSettings):
     api_port: int = 8000
 
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    cors_origin_regex: Optional[str] = None
 
     data_pdf_dir: str = "../data/pdfs"
     extracted_data_dir: str = "../extracted_data"
     chunk_outputs_dir: str = "../chunk_outputs"
     vector_store_dir: str = "../vector_store"
     sqlite_db_path: Optional[str] = None
+    bootstrap_bundle_path: Optional[str] = None
+    bootstrap_bundle_url: Optional[str] = None
 
     embedding_model_name: str = "sentence-transformers/all-MiniLM-L6-v2"
     embedding_batch_size: int = 32

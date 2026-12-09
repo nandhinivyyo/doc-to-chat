@@ -1,0 +1,40 @@
+services:
+  - type: web
+    name: intelligent-document-assistant-api
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install --upgrade pip && pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: APP_ENV
+        value: production
+      - key: LOG_LEVEL
+        value: INFO
+      - key: OMP_NUM_THREADS
+        value: "1"
+      - key: TOKENIZERS_PARALLELISM
+        value: "false"
+      - key: MALLOC_ARENA_MAX
+        value: "2"
+      - key: DATA_PDF_DIR
+        value: /tmp/app_storage/data_pdfs
+      - key: EXTRACTED_DATA_DIR
+        value: /tmp/app_storage/extracted_data
+      - key: CHUNK_OUTPUTS_DIR
+        value: /tmp/app_storage/chunk_outputs
+      - key: VECTOR_STORE_DIR
+        value: /tmp/app_storage/vector_store
+      - key: SQLITE_DB_PATH
+        value: /tmp/app_storage/extracted_data/document_assistant.db
+      - key: CORS_ORIGINS
+        value: http://localhost:5173
+      - key: CORS_ORIGIN_REGEX
+        value: ^https://.*\.vercel\.app$
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: BOOTSTRAP_BUNDLE_URL
+        sync: false
