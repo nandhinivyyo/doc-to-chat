@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { BarChart3, FileUp, Loader2 } from 'lucide-react'
 import { ChunkingQualityAnalytics } from '../components/analytics/ChunkingQualityAnalytics'
 import { OverviewMetricsStrip } from '../components/analytics/OverviewMetricsStrip'
+import { RelevanceEvaluationSection } from '../components/analytics/RelevanceEvaluationSection'
 import { getChunkingEvaluation } from '../services/api'
 import type {
   ChunkingSelectionStatusResponse,
@@ -167,6 +168,13 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
             error={evalError}
             onRetryEvaluation={() => setRetryCounter((n) => n + 1)}
             onOpenChunkingStudio={onOpenChunkingStudio}
+          />
+
+          {/* Context Relevance Score (%) Evaluation Matrix */}
+          <RelevanceEvaluationSection
+            documentId={extraction.summary.document_id}
+            documentName={extraction.summary.document}
+            onSelectInspectMethod={() => onOpenChunkingStudio()}
           />
         </div>
       )}

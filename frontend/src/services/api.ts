@@ -7,11 +7,13 @@ import type {
   DocumentChunkingEvaluationResponse,
   DocumentExtractionResponse,
   DocumentListResponse,
+  DocumentRelevanceEvaluationResponse,
   DocumentSummary,
   ImageChunksResponse,
   MethodChunksResponse,
   RagChatRequest,
   RagChatResponse,
+  RelevanceEvaluationRequest,
   SemanticSearchRequest,
   SemanticSearchResponse,
   TableChunksResponse,
@@ -137,6 +139,30 @@ export async function selectChunkingMethod(
     },
   )
   return handleResponse<ChunkingSelectionResponse>(res)
+}
+
+export async function getChunkingRelevanceEvaluation(
+  documentId: string,
+): Promise<DocumentRelevanceEvaluationResponse> {
+  const res = await fetch(
+    `${API_BASE}/api/documents/${encodeURIComponent(documentId)}/chunking/relevance`,
+  )
+  return handleResponse<DocumentRelevanceEvaluationResponse>(res)
+}
+
+export async function runChunkingRelevanceEvaluation(
+  documentId: string,
+  request?: RelevanceEvaluationRequest,
+): Promise<DocumentRelevanceEvaluationResponse> {
+  const res = await fetch(
+    `${API_BASE}/api/documents/${encodeURIComponent(documentId)}/chunking/relevance`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request ?? {}),
+    },
+  )
+  return handleResponse<DocumentRelevanceEvaluationResponse>(res)
 }
 
 export async function getMethodChunks(

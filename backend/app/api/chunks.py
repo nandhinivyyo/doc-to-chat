@@ -20,13 +20,21 @@ from app.schemas.chunking import (
     MethodChunksResponse,
     TableChunksResponse,
 )
-from app.schemas.evaluation import DocumentChunkingEvaluationResponse
+from app.schemas.evaluation import (
+    DocumentChunkingEvaluationResponse,
+    DocumentRelevanceEvaluationResponse,
+    RelevanceEvaluationRequest,
+)
 from app.schemas.selection import (
     ChunkingSelectionRequest,
     ChunkingSelectionResponse,
     ChunkingSelectionStatusResponse,
 )
 from app.services.chunking_evaluator import evaluate_document_chunking
+from app.services.relevance_evaluator import (
+    evaluate_chunking_relevance,
+    get_relevance_evaluation_status,
+)
 from app.services.chunking_selection import (
     InsufficientEvaluationEvidenceError,
     auto_select_best_chunking_method,
@@ -228,6 +236,52 @@ def select_active_chunking_method(
             detail=f"Document '{document_id}' not found.",
         ) from exc
     except (InsufficientEvaluationEvidenceError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+
+@router.get(
+    "/{document_id}/chunking/relevance",
+    response_model=DocumentRelevanceEvaluationResponse,
+)
+def get_document_chunking_relevance(
+    document_id: str,
+    settings: Settings = Depends(get_settings),
+) -> DocumentRelevanceEvaluationResponse:
+    """Return cached Context Relevance Score (%) evaluation or default question preview."""
+    try:
+        return get_relevance_evaluation_status(document_id=document_id, settings=settings)
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Document '{document_id}' not found.",
+        ) from exc
+
+
+@router.post(
+    "/{document_id}/chunking/relevance",
+    response_model=DocumentRelevanceEvaluationResponse,
+)
+def run_document_chunking_relevance(
+    document_id: str,
+    request: Optional[RelevanceEvaluationRequest] = Body(default=None),
+    settings: Settings = Depends(get_settings),
+) -> DocumentRelevanceEvaluationResponse:
+    """Evaluate Context Relevance Score (%) across all 8 chunking methods via blind Gemini judging."""
+    try:
+        return evaluate_chunking_relevance(
+            document_id=document_id,
+            settings=settings,
+            request=request,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Document '{document_id}' not found.",
+        ) from exc
+    except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),

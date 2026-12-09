@@ -110,3 +110,71 @@ class DocumentChunkingEvaluationResponse(BaseModel):
     weights: EvaluationWeights
     recommendation: ChunkingRecommendation
     methods: List[MethodEvaluationResult] = Field(default_factory=list)
+
+
+class ChunkRelevanceRating(BaseModel):
+    """Relevance judgment (0-5) assigned to one retrieved chunk for a question."""
+
+    rank: int
+    chunk_id: str
+    page: int
+    similarity_score: float
+    relevance_rating: Optional[int] = Field(default=None, ge=0, le=5)
+    rationale: Optional[str] = None
+
+
+class QuestionRelevanceResult(BaseModel):
+    """Aggregated relevance evaluation for one question under one chunking method."""
+
+    question: str
+    evaluated_chunks: int
+    valid_ratings_count: int
+    sum_ratings: Optional[int] = None
+    max_possible_ratings: int
+    relevance_score_pct: Optional[float] = None
+    status: Literal["evaluated", "failed", "no_chunks"]
+    error_message: Optional[str] = None
+    chunk_ratings: List[ChunkRelevanceRating] = Field(default_factory=list)
+
+
+class MethodRelevanceResult(BaseModel):
+    """Context Relevance Score (%) and breakdown for one chunking method across all questions."""
+
+    method_name: str
+    method_label: str
+    total_chunks: int
+    average_chunk_size: float
+    overall_quality_score: float
+    sum_ratings: Optional[int] = None
+    max_possible_ratings: int
+    valid_questions_count: int
+    total_questions_count: int
+    context_relevance_score_pct: Optional[float] = None
+    status: Literal["evaluated", "partial", "failed"]
+    error_message: Optional[str] = None
+    question_results: List[QuestionRelevanceResult] = Field(default_factory=list)
+
+
+class RelevanceEvaluationRequest(BaseModel):
+    """Request parameters for evaluating 8-method retrieval relevance on a document."""
+
+    questions: Optional[List[str]] = None
+    top_k: int = Field(default=3, ge=1, le=10)
+    refresh: bool = False
+
+
+class DocumentRelevanceEvaluationResponse(BaseModel):
+    """Comparison matrix of Context Relevance Score (%) across all 8 chunking methods."""
+
+    document_id: str
+    document_name: str
+    evaluated_at: Optional[datetime] = None
+    top_k: int
+    questions: List[str] = Field(default_factory=list)
+    overall_average_relevance_pct: Optional[float] = None
+    best_method_by_relevance: Optional[str] = None
+    best_method_label: Optional[str] = None
+    best_relevance_score_pct: Optional[float] = None
+    status: Literal["completed", "partial", "failed", "not_evaluated"]
+    warning: Optional[str] = None
+    methods: List[MethodRelevanceResult] = Field(default_factory=list)

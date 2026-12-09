@@ -11,6 +11,7 @@ services:
       - key: PYTHON_VERSION
         value: 3.11.11
       - key: APP_ENV
+      
         value: production
       - key: LOG_LEVEL
         value: INFO

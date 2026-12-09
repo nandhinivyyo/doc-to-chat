@@ -427,3 +427,61 @@ export interface ChunkingSelectionResponse extends ChunkingSelectionStatusRespon
   requires_reindexing_on_switch?: boolean
 }
 
+export interface ChunkRelevanceRating {
+  rank: number
+  chunk_id: string
+  page: number
+  similarity_score: number
+  relevance_rating: number | null
+  rationale: string | null
+}
+
+export interface QuestionRelevanceResult {
+  question: string
+  evaluated_chunks: number
+  valid_ratings_count: number
+  sum_ratings: number | null
+  max_possible_ratings: number
+  relevance_score_pct: number | null
+  status: 'evaluated' | 'failed' | 'no_chunks'
+  error_message: string | null
+  chunk_ratings: ChunkRelevanceRating[]
+}
+
+export interface MethodRelevanceResult {
+  method_name: ChunkMethodName
+  method_label: string
+  total_chunks: number
+  average_chunk_size: number
+  overall_quality_score: number
+  sum_ratings: number | null
+  max_possible_ratings: number
+  valid_questions_count: number
+  total_questions_count: number
+  context_relevance_score_pct: number | null
+  status: 'evaluated' | 'partial' | 'failed'
+  error_message: string | null
+  question_results: QuestionRelevanceResult[]
+}
+
+export interface RelevanceEvaluationRequest {
+  questions?: string[] | null
+  top_k?: number
+  refresh?: boolean
+}
+
+export interface DocumentRelevanceEvaluationResponse {
+  document_id: string
+  document_name: string
+  evaluated_at: string | null
+  top_k: number
+  questions: string[]
+  overall_average_relevance_pct: number | null
+  best_method_by_relevance: ChunkMethodName | null
+  best_method_label: string | null
+  best_relevance_score_pct: number | null
+  status: 'completed' | 'partial' | 'failed' | 'not_evaluated'
+  warning: string | null
+  methods: MethodRelevanceResult[]
+}
+

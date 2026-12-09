@@ -80,16 +80,23 @@ def _call_single_gemini_model(
     user_prompt: str,
     api_key: str,
     timeout_seconds: float,
+    system_instruction: str = GROUNDING_SYSTEM_INSTRUCTION,
+    temperature: float = 0.1,
+    response_mime_type: Optional[str] = None,
 ) -> str:
     """Call one Gemini model and return extracted answer text."""
+    config_kwargs = {
+        "system_instruction": system_instruction,
+        "temperature": temperature,
+    }
+    if response_mime_type:
+        config_kwargs["response_mime_type"] = response_mime_type
+
     try:
         response = client.models.generate_content(
             model=model_name,
             contents=user_prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=GROUNDING_SYSTEM_INSTRUCTION,
-                temperature=0.1,
-            ),
+            config=types.GenerateContentConfig(**config_kwargs),
         )
     except genai_errors.APIError as exc:
         status_code = getattr(exc, "code", None)
@@ -194,6 +201,59 @@ def generate_grounded_answer(
             if idx > 0:
                 logger.info("Gemini fallback succeeded with model '%s'.", candidate)
             return answer_text
+        except _RetryableModelError as exc:
+            last_retryable_exc = exc
+            continue
+
+    assert last_retryable_exc is not None
+    raise last_retryable_exc
+
+
+def generate_structured_json_response(
+    system_instruction: str,
+    user_prompt: str,
+    api_key: str,
+    model_name: str,
+    timeout_seconds: float = 30.0,
+    fallback_models: Optional[Sequence[str]] = None,
+) -> str:
+    """Invoke Gemini with JSON output mode and model fallback chain for evaluation tasks."""
+    cleaned_key = api_key.strip() if isinstance(api_key, str) else ""
+    if not cleaned_key:
+        raise GeminiConfigurationError(
+            "GEMINI_API_KEY is not configured. Add GEMINI_API_KEY to your local .env file."
+        )
+
+    cleaned_model = model_name.strip() if isinstance(model_name, str) else ""
+    if not cleaned_model:
+        raise GeminiConfigurationError("GEMINI_MODEL is not configured.")
+
+    timeout_ms = max(1000, int(timeout_seconds * 1000))
+    candidate_models: List[str] = [cleaned_model]
+    if fallback_models:
+        for fb in fallback_models:
+            cleaned_fb = fb.strip() if isinstance(fb, str) else ""
+            if cleaned_fb and cleaned_fb not in candidate_models:
+                candidate_models.append(cleaned_fb)
+
+    client = genai.Client(
+        api_key=cleaned_key,
+        http_options=types.HttpOptions(timeout=timeout_ms),
+    )
+
+    last_retryable_exc: Optional[GeminiServiceError] = None
+    for candidate in candidate_models:
+        try:
+            return _call_single_gemini_model(
+                client=client,
+                model_name=candidate,
+                user_prompt=user_prompt,
+                api_key=cleaned_key,
+                timeout_seconds=timeout_seconds,
+                system_instruction=system_instruction,
+                temperature=0.0,
+                response_mime_type="application/json",
+            )
         except _RetryableModelError as exc:
             last_retryable_exc = exc
             continue

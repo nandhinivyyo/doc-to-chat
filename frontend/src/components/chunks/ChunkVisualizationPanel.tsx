@@ -25,6 +25,7 @@ import { ChunkInspectorModal } from './ChunkInspectorModal'
 import { ChunkingEvaluationComparison } from './ChunkingEvaluationComparison'
 import { ChunkingRecommendationCard } from './ChunkingRecommendationCard'
 import { ImageChunksView } from './ImageChunksView'
+import { RelevanceEvaluationSection } from '../analytics/RelevanceEvaluationSection'
 import { TableChunksView } from './TableChunksView'
 import { TextChunkCard } from './TextChunkCard'
 
@@ -385,6 +386,12 @@ export const ChunkVisualizationPanel: React.FC<ChunkVisualizationPanelProps> = (
                 isActiveStale={Boolean(activeSelection?.is_stale)}
                 selectedMethod={selectedMethod}
                 onSelectMethod={handleInspectMethod}
+              />
+
+              <RelevanceEvaluationSection
+                documentId={documentId}
+                documentName={documentName}
+                onSelectInspectMethod={handleInspectMethod}
               />
             </>
           )}

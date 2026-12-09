@@ -8,7 +8,10 @@ from typing import Any, Dict, Iterator, List, Optional
 
 from app.schemas.classification import ClassifiedDocumentResponse
 from app.schemas.document import DocumentSummary
-from app.schemas.evaluation import DocumentChunkingEvaluationResponse
+from app.schemas.evaluation import (
+    DocumentChunkingEvaluationResponse,
+    DocumentRelevanceEvaluationResponse,
+)
 from app.schemas.selection import ChunkingSelectionRecord
 
 logger = logging.getLogger(__name__)
@@ -70,6 +73,17 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 );
 
 CREATE INDEX IF NOT EXISTS idx_chat_messages_scope ON chat_messages(document_scope, id);
+
+CREATE TABLE IF NOT EXISTS relevance_evaluations (
+    document_id TEXT PRIMARY KEY REFERENCES documents(document_id) ON DELETE CASCADE,
+    best_method_by_relevance TEXT,
+    best_relevance_score_pct REAL,
+    overall_average_relevance_pct REAL,
+    top_k INTEGER NOT NULL,
+    questions_count INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    evaluated_at TEXT NOT NULL
+);
 """
 
 
@@ -297,6 +311,52 @@ def upsert_chunking_selection(db_path: Path, record: ChunkingSelectionRecord) ->
         )
 
 
+def upsert_relevance_evaluation(
+    db_path: Path,
+    evaluation: DocumentRelevanceEvaluationResponse,
+) -> None:
+    """Persist the context relevance evaluation summary for a document."""
+    with get_connection(db_path) as conn:
+        _ensure_schema(conn)
+        parent = conn.execute(
+            "SELECT 1 FROM documents WHERE document_id = ?",
+            (evaluation.document_id,),
+        ).fetchone()
+        if not parent:
+            return
+        evaluated_iso = (
+            evaluation.evaluated_at.isoformat()
+            if evaluation.evaluated_at is not None
+            else datetime.now(timezone.utc).isoformat()
+        )
+        conn.execute(
+            """
+            INSERT INTO relevance_evaluations (
+                document_id, best_method_by_relevance, best_relevance_score_pct,
+                overall_average_relevance_pct, top_k, questions_count, status, evaluated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(document_id) DO UPDATE SET
+                best_method_by_relevance = excluded.best_method_by_relevance,
+                best_relevance_score_pct = excluded.best_relevance_score_pct,
+                overall_average_relevance_pct = excluded.overall_average_relevance_pct,
+                top_k = excluded.top_k,
+                questions_count = excluded.questions_count,
+                status = excluded.status,
+                evaluated_at = excluded.evaluated_at
+            """,
+            (
+                evaluation.document_id,
+                evaluation.best_method_by_relevance,
+                evaluation.best_relevance_score_pct,
+                evaluation.overall_average_relevance_pct,
+                int(evaluation.top_k),
+                len(evaluation.questions),
+                evaluation.status,
+                evaluated_iso,
+            ),
+        )
+
+
 def record_chat_message(
     db_path: Path,
     document_scope: str,
@@ -372,6 +432,7 @@ def get_database_status(db_path: Path) -> Dict[str, Any]:
             "classification_stats",
             "chunking_evaluations",
             "chunking_selections",
+            "relevance_evaluations",
             "chat_messages",
         )
         counts: Dict[str, int] = {}
@@ -424,6 +485,13 @@ def sync_existing_data_to_db(
                     sel_file.read_text(encoding="utf-8")
                 )
                 upsert_chunking_selection(db_path, sel)
+
+            rel_file = chunk_outputs_root / summary.document_id / "relevance_evaluation.json"
+            if rel_file.is_file():
+                rel = DocumentRelevanceEvaluationResponse.model_validate_json(
+                    rel_file.read_text(encoding="utf-8")
+                )
+                upsert_relevance_evaluation(db_path, rel)
         except Exception as exc:
             logger.warning("Skipped SQLite sync for '%s': %s", meta_file.name, exc)
     return synced
