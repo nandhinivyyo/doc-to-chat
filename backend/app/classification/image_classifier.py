@@ -47,13 +47,16 @@ def classify_images(
         in_header_or_footer = False
         if img.bbox and len(img.bbox) == 4 and page_height > 0:
             _, y0, _, y1 = img.bbox
-            if y1 <= page_height * 0.16 or y0 >= page_height * 0.85:
+            if y1 <= page_height * 0.15 or y0 >= page_height * 0.85:
                 in_header_or_footer = True
 
         is_decorative = False
         decorative_reason = None
 
-        if img.is_composite_diagram:
+        if in_header_or_footer:
+            is_decorative = True
+            decorative_reason = "header_or_footer_band_asset"
+        elif img.is_composite_diagram:
             is_decorative = False
         elif occurrence_count >= min_repeat_pages and in_header_or_footer:
             is_decorative = True

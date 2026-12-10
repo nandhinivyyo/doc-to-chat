@@ -565,3 +565,88 @@ def test_specific_image_query_ignores_unrelated_table_xrefs():
     assert len(res.images) == 1
     assert res.images[0].image_id == "image_0014"
     assert res.images[0].exhibit_label == "Exhibit A"
+
+
+def test_diagram_crop_excludes_header_logo_footer_and_below_paragraph(tmp_path: Path):
+    import io
+    from PIL import Image, ImageDraw
+    import pymupdf
+    from app.core.config import Settings
+    from app.extraction.pdf_extractor import extract_pdf_document
+    from app.classification.classifier import classify_document
+    from app.services.image_retriever import retrieve_images_for_query
+
+    settings = Settings(
+        data_pdf_dir=str(tmp_path / "pdfs"),
+        extracted_data_dir=str(tmp_path / "extracted"),
+        chunk_outputs_dir=str(tmp_path / "chunks"),
+        vector_store_dir=str(tmp_path / "vector_store"),
+    )
+    settings.pdf_storage_path.mkdir(parents=True, exist_ok=True)
+    pdf_path = settings.pdf_storage_path / "layout_bleed_test.pdf"
+
+    # Build a synthetic multi-page PDF with repeating header logo, footer bar, Exhibit A/B, and prose below
+    doc = pymupdf.open()
+    for p_idx in range(2):
+        page = doc.new_page(width=612, height=792)
+        # Running header logo (in top 14% band) + header title
+        logo_img = Image.new("RGB", (120, 50), (34, 97, 146))
+        draw = ImageDraw.Draw(logo_img)
+        draw.ellipse((10, 8, 42, 40), fill=(255, 255, 255))
+        logo_buf = io.BytesIO()
+        logo_img.save(logo_buf, format="PNG")
+        page.insert_image(pymupdf.Rect(48, 22, 168, 72), stream=logo_buf.getvalue())
+        page.insert_text((190, 48), "CCAC OGMP Technical Guidance Document", fontsize=10)
+
+        # Running footer line & text (in bottom 14% band)
+        page.draw_rect(pymupdf.Rect(48, 735, 560, 737), color=(0.2, 0.2, 0.2), width=1.0)
+        page.insert_text((480, 755), f"Page {p_idx + 1} of 2", fontsize=9)
+
+        if p_idx == 1:
+            # Exhibit A (top band)
+            page.insert_text((95, 102), "Exhibit A - Wet Seal Venting to Atmosphere", fontsize=11)
+            page.draw_rect(pymupdf.Rect(140, 120, 480, 290), color=(0, 0, 0), width=1.5)
+            page.draw_rect(pymupdf.Rect(180, 160, 290, 230), color=(0.1, 0.3, 0.6), width=1.2)
+            page.insert_text((200, 198), "Separator Drum", fontsize=9)
+
+            # Exhibit B directly below Exhibit A with caption close to top border
+            page.insert_text((95, 332), "Exhibit B - Wet Seal Captures and Recycles Degassing Vent", fontsize=11)
+            page.draw_rect(pymupdf.Rect(110, 336, 515, 555), color=(0, 0, 0), width=1.5)
+            page.draw_circle(pymupdf.Point(250, 445), 38, color=(0.8, 0.3, 0.2), width=1.4)
+            page.insert_text((225, 448), "Shaft Seal", fontsize=9)
+
+            # Below paragraph that must NOT be pulled into Exhibit B image crop or nearby_text
+            page.insert_textbox(
+                pymupdf.Rect(72, 570, 540, 670),
+                "Detailed operating procedures require technicians to inspect pressure gauges weekly and record gas capture volumes across all centrifugal compressor manifolds to maintain full regulatory compliance.",
+                fontsize=10.5,
+            )
+    doc.save(str(pdf_path))
+    doc.close()
+
+    doc_id = "layout_bleed_doc"
+    extract_pdf_document(pdf_path=pdf_path, document_id=doc_id, settings=settings, original_filename="layout_bleed_test.pdf")
+    cls = classify_document(document_id=doc_id, settings=settings, pdf_path=pdf_path)
+
+    content_imgs = [im for im in cls.images if not im.is_decorative]
+    assert len(content_imgs) == 2
+
+    by_label = {im.exhibit_label: im for im in content_imgs}
+    assert set(by_label.keys()) == {"Exhibit A", "Exhibit B"}
+
+    ex_a = by_label["Exhibit A"]
+    ex_b = by_label["Exhibit B"]
+    # Strictly clear of running header logo (y<=72) and below paragraph (y>=570) and footer (y>=735)
+    assert ex_a.bbox is not None and ex_a.bbox[1] > 85.0
+    assert ex_b.bbox is not None and ex_b.bbox[1] > 320.0 and ex_b.bbox[3] < 570.0
+    assert "regulatory compliance" not in (ex_b.nearby_text or "").lower()
+
+    # Query specifically for Exhibit B returns ONLY Exhibit B (not Exhibit A or header logo)
+    res = retrieve_images_for_query(
+        doc_id,
+        "give me the diagram of Wet Seal Captures and Recycles Degassing Vent",
+        settings=settings,
+    )
+    assert len(res.images) == 1
+    assert res.images[0].exhibit_label == "Exhibit B"
+

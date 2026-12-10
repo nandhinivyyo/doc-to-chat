@@ -301,14 +301,40 @@ def _extract_diagram_component_labels(
     text_blocks: List[Tuple[List[float], str]],
     anchors: List[_CaptionAnchor],
     table_bboxes: List[List[float]],
+    prose_blocks: Optional[List[List[float]]] = None,
+    header_blocks: Optional[List[List[float]]] = None,
+    page_h: float = 792.0,
 ) -> Tuple[List[float], List[str]]:
-    """Expand clip bounds slightly for edge labels and extract internal diagram component names."""
+    """Expand clip bounds strictly within diagram margins (never headers, footers, or below prose)."""
     cx0, cy0, cx1, cy1 = clip_box
     anchor_texts = {anc.full_text for anc in anchors}
+    safe_prose = prose_blocks or []
+    safe_headers = header_blocks or []
+
+    # Compute strict vertical clamp boundaries from running headers, footers, prose, and other captions
+    header_floor = max(
+        [hb[3] + 2.0 for hb in safe_headers if hb[3] <= cy0 + 4.0 and hb[3] <= page_h * 0.16]
+        or [page_h * 0.115 if cy0 >= page_h * 0.105 else 0.0]
+    )
+    footer_ceil_candidates = [
+        hb[1] - 2.0 for hb in safe_headers if hb[1] >= cy1 - 4.0 and hb[1] >= page_h * 0.84
+    ]
+    for pb in safe_prose:
+        if pb[1] >= cy1 - 4.0:
+            footer_ceil_candidates.append(pb[1] - 2.0)
+    for anc in anchors:
+        if anc.bbox[1] >= cy1 - 2.0:
+            footer_ceil_candidates.append(anc.bbox[1] - 2.0)
+    lower_ceiling = min(footer_ceil_candidates) if footer_ceil_candidates else page_h * 0.86
 
     expanded_x0, expanded_y0, expanded_x1, expanded_y1 = cx0, cy0, cx1, cy1
     labels: List[str] = []
     seen_lower: Set[str] = set()
+
+    footnote_or_footer_re = re.compile(
+        r"^\s*(?:\d{1,2}\s+[A-Z]|Source\s*:|Note\s*:|Page\s+\d+\b|CCAC\s+OGMP\b)",
+        re.IGNORECASE,
+    )
 
     for b_box, raw_txt in text_blocks:
         txt = _norm_ws(raw_txt)
@@ -316,18 +342,30 @@ def _extract_diagram_component_labels(
             continue
         if _rect_inside_any(b_box, table_bboxes, pad=2.0):
             continue
+        if _rect_inside_any(b_box, safe_headers, pad=2.0) or _rect_inside_any(b_box, safe_prose, pad=2.0):
+            continue
+        if b_box[3] <= page_h * 0.12 or b_box[1] >= page_h * 0.855:
+            continue
+        if footnote_or_footer_re.match(txt):
+            continue
 
-        # Short component/flow labels inside or directly touching the diagram boundary
-        in_or_touching = _boxes_overlap_or_near(b_box, clip_box, gap_x=16.0, gap_y=10.0)
+        # Short component/flow labels inside or directly touching the diagram edges
+        in_or_touching = _boxes_overlap_or_near(b_box, clip_box, gap_x=12.0, gap_y=5.0)
         if not in_or_touching:
             continue
-        if len(txt) > 90 or len(txt.split()) > 14:
+        if len(txt) > 85 or len(txt.split()) > 12:
+            continue
+        # Reject full explanatory prose sentences sitting just outside the diagram box
+        is_outside = b_box[1] >= cy1 - 2.0 or b_box[3] <= cy0 + 2.0
+        if is_outside and txt.endswith(".") and len(txt.split()) >= 7:
+            continue
+        if b_box[1] < header_floor or b_box[3] > lower_ceiling:
             continue
 
         expanded_x0 = min(expanded_x0, b_box[0])
-        expanded_y0 = min(expanded_y0, b_box[1])
+        expanded_y0 = max(header_floor, min(expanded_y0, b_box[1]))
         expanded_x1 = max(expanded_x1, b_box[2])
-        expanded_y1 = max(expanded_y1, b_box[3])
+        expanded_y1 = min(lower_ceiling, max(expanded_y1, b_box[3]))
 
         for part in re.split(r"[\n;|]+", raw_txt):
             clean_part = _norm_ws(part)
@@ -382,13 +420,17 @@ def extract_page_images(
         text_blocks.append((b_box, raw_txt))
 
         m = _FIGURE_CAPTION_RE.match(norm_txt)
-        if m:
+        if m and b_box[1] >= page_h * 0.08 and b_box[3] <= page_h * 0.90:
             anchors.append(_CaptionAnchor(label=_norm_ws(m.group(1)), full_text=norm_txt, bbox=b_box))
-        elif b_box[3] <= page_h * 0.13 or b_box[1] >= page_h * 0.89:
+        elif b_box[3] <= page_h * 0.135 or b_box[1] >= page_h * 0.855:
             header_blocks.append(b_box)
         elif (
             not _rect_inside_any(b_box, safe_table_bboxes, pad=4.0)
-            and (len(norm_txt) >= 110 or len(norm_txt.split()) >= 18)
+            and (
+                len(norm_txt) >= 110
+                or len(norm_txt.split()) >= 18
+                or (re.match(r"^\s*\d{1,2}\s+[A-Z]", norm_txt) and b_box[1] >= page_h * 0.72)
+            )
         ):
             prose_blocks.append(b_box)
 
@@ -414,6 +456,9 @@ def extract_page_images(
             if rects:
                 for r in rects:
                     r_box = [round(float(r.x0), 2), round(float(r.y0), 2), round(float(r.x1), 2), round(float(r.y1), 2)]
+                    # Skip embedded logos/icons sitting completely inside running header or footer strips
+                    if r_box[3] <= page_h * 0.14 or r_box[1] >= page_h * 0.86:
+                        continue
                     primitives.append(
                         _VisualPrimitive(
                             bbox=r_box,
@@ -459,7 +504,9 @@ def extract_page_images(
             d_box = [round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)]
             if _rect_inside_any(d_box, safe_table_bboxes, pad=4.0):
                 continue
-            if (y1 <= page_h * 0.12 or y0 >= page_h * 0.88) and (h <= 6.0 or w <= 6.0):
+            if (y1 <= page_h * 0.135 or y0 >= page_h * 0.855) and (
+                (h <= 8.0 or w <= 8.0) or _assign_caption_anchor(d_box, anchors) is None
+            ):
                 continue
             # Ignore thin horizontal link/footnote underline rules overlapping prose blocks
             if h <= 2.2 and w >= 12.0 and any(
@@ -506,18 +553,36 @@ def extract_page_images(
                 text_blocks=text_blocks,
                 anchors=anchors,
                 table_bboxes=safe_table_bboxes,
+                prose_blocks=prose_blocks,
+                header_blocks=header_blocks,
+                page_h=page_h,
             )
             # Require either an anchor label, multiple rasters, or meaningful drawing density
             if cluster.anchor_idx is None and not comp_labels and len(rasters) == 0 and len(vectors) < 4:
                 continue
 
-            pad = 8.0
-            clip_rect = pymupdf.Rect(
-                max(0.0, expanded_box[0] - pad),
-                max(0.0, expanded_box[1] - pad),
-                min(page_w, expanded_box[2] + pad),
-                min(page_h, expanded_box[3] + pad),
-            )
+            # Clamp padding strictly clear of header logos, footnotes/footers, and paragraphs below
+            pad = 4.0
+            clip_x0 = max(0.0, expanded_box[0] - pad)
+            clip_y0 = max(0.0, expanded_box[1] - pad)
+            clip_x1 = min(page_w, expanded_box[2] + pad)
+            clip_y1 = min(page_h, expanded_box[3] + pad)
+
+            for hb in header_blocks:
+                if hb[3] <= expanded_box[1] + 4.0 and hb[3] <= page_h * 0.16:
+                    clip_y0 = max(clip_y0, hb[3] + 2.0)
+                if hb[1] >= expanded_box[3] - 4.0 and hb[1] >= page_h * 0.84:
+                    clip_y1 = min(clip_y1, hb[1] - 2.0)
+            for pb in prose_blocks:
+                if pb[1] >= expanded_box[3] - 4.0:
+                    clip_y1 = min(clip_y1, pb[1] - 2.0)
+                elif pb[3] <= expanded_box[1] + 4.0:
+                    clip_y0 = max(clip_y0, pb[3] + 2.0)
+
+            if clip_y1 <= clip_y0 + 20.0 or clip_x1 <= clip_x0 + 20.0:
+                continue
+
+            clip_rect = pymupdf.Rect(clip_x0, clip_y0, clip_x1, clip_y1)
             final_box = [
                 round(float(clip_rect.x0), 2),
                 round(float(clip_rect.y0), 2),

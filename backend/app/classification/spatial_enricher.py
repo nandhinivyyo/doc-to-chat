@@ -270,12 +270,12 @@ def enrich_images_with_spatial_metadata(
                 if not m:
                     continue
 
-                if by0 >= iy0 - 12.0 and by1 <= iy1 + 12.0:
-                    # Caption sits inside or spanning the upper/inner region of a composite figure bbox
+                if by0 >= iy0 - 15.0 and by1 <= iy1 + 15.0:
+                    # Caption sits inside or at the top edge of a composite figure bbox
                     direction = "inside"
-                    dy = max(0.0, by0 - iy0)
+                    dy = max(0.0, by0 - iy0) * 0.5
                     dir_rank = 0
-                elif by1 <= iy0 + 12.0:
+                elif by1 <= iy0 + 18.0:
                     direction = "above"
                     dy = max(0.0, iy0 - by1)
                     if dy > 140.0:
@@ -297,9 +297,10 @@ def enrich_images_with_spatial_metadata(
                         obox[1] >= iy1 - 4.0 and obox[3] <= by0 + 4.0
                         for obox in other_boxes
                     )
-                    # Reject a caption below img if it actually sits directly above another figure
+                    # Reject a caption below img if it sits directly above or inside top of another figure below
                     belongs_to_next_figure = any(
-                        0.0 <= (obox[1] - by1) <= 90.0 for obox in other_boxes
+                        (-22.0 <= (obox[1] - by1) <= 105.0 and by0 <= obox[1] + 25.0)
+                        for obox in other_boxes
                     )
                     if blocked or belongs_to_next_figure:
                         continue
@@ -329,7 +330,7 @@ def enrich_images_with_spatial_metadata(
                     all_clean_items=clean_items,
                 )
 
-            # Collect nearby non-boilerplate text in the same vertical band (avoiding other exhibit headers)
+            # Collect only tightly adjacent non-prose sub-caption/note lines (never below paragraphs or footers)
             for blk in page_blocks:
                 if not blk.bbox or len(blk.bbox) != 4:
                     continue
@@ -338,13 +339,21 @@ def enrich_images_with_spatial_metadata(
                     continue
                 if _FOOTNOTE_LINE_RE.match(blk_text):
                     continue
+                # Exclude running prose paragraphs below or above diagrams
+                if len(blk_text) >= 120 or (blk_text.endswith(".") and len(blk_text.split()) >= 14):
+                    continue
                 cap_match = _IMAGE_CAPTION_RE.match(blk_text)
                 if cap_match and matched_label and _norm_ws(cap_match.group(1)).lower() != matched_label.lower():
                     continue
                 by0, by1 = blk.bbox[1], blk.bbox[3]
-                v_dist = min(abs(iy0 - by1), abs(by0 - iy1))
-                if v_dist <= 130.0:
-                    nearby_parts.append(blk_text)
+                # Only keep blocks inside the figure or within 40pt directly above/below without crossing another figure
+                if by0 >= iy0 - 40.0 and by1 <= iy1 + 40.0:
+                    belongs_elsewhere = any(
+                        oid_box[1] != i_box and min(abs(by0 - oid_box[1][3]), abs(oid_box[1][1] - by1)) < min(abs(by0 - iy1), abs(iy0 - by1))
+                        for oid_box in content_boxes_by_page.get(img.page, [])
+                    )
+                    if not belongs_elsewhere:
+                        nearby_parts.append(blk_text)
         else:
             matched_section = _resolve_preceding_section_heading(
                 page=img.page,
